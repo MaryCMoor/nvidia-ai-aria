@@ -1,0 +1,687 @@
+import React, { useState, useCallback, useEffect, useRef } from 'react'
+import {
+  FileTextIcon, MessageSquareIcon, PenIcon, SparklesIcon,
+  CopyIcon, EditIcon, SaveIcon, XIcon, SendIcon,
+  DownloadIcon, TrashIcon, MicIcon, PlayIcon, PauseIcon,
+  VolumeIcon, VolumeXIcon, ChevronLeftIcon
+} from '../components/Icons'
+import { meetingStore } from '../storage/MeetingStore'
+import { generateTranscriptFromSegments } from '../storage/MeetingStore'
+
+function MeetingDetail({ theme, meeting, onClose, audioEngine }) {
+  const [activeTab, setActiveTab] = useState('transcript')
+  const [notes, setNotes] = useState(meeting.notes || '')
+  const [editingNotes, setEditingNotes] = useState(false)
+  const [summary, setSummary] = useState(meeting.summary || '')
+  const [generatingSummary, setGeneratingSummary] = useState(false)
+  const [chatMessages, setChatMessages] = useState(meeting.chatHistory || [])
+  const [chatInput, setChatInput] = useState('')
+  const [sendingChat, setSendingChat] = useState(false)
+  const [transcript, setTranscript] = useState('')
+  const [editingTranscript, setEditingTranscript] = useState(false)
+  const [editTranscriptText, setEditTranscriptText] = useState('')
+  const [playingAudio, setPlayingAudio] = useState(false)
+  const [audioCurrentTime, setAudioCurrentTime] = useState(0)
+  const [audioDuration, setAudioDuration] = useState(0)
+  const [audioVolume, setAudioVolume] = useState(1)
+  const [audioMuted, setAudioMuted] = useState(false)
+  const audioRef = useRef(null)
+  const [meetingName, setMeetingName] = useState(meeting.name)
+  const [editingName, setEditingName] = useState(false)
+
+  // Initialize transcript from segments
+  useEffect(() => {
+    if (meeting.segments && meeting.segments.length > 0) {
+      const generated = generateTranscriptFromSegments(meeting.segments, meeting.speakers)
+      setTranscript(generated)
+      if (!meeting.transcript) {
+        meetingStore.updateMeetingTranscript(meeting.id, generated)
+      }
+    } else if (meeting.transcript) {
+      setTranscript(meeting.transcript)
+    }
+  }, [meeting])
+
+  // Load chat history
+  useEffect(() => {
+    setChatMessages(meeting.chatHistory || [])
+  }, [meeting.chatHistory])
+
+  // Audio playback handlers
+  useEffect(() => {
+    if (meeting.audioUrl) {
+      audioRef.current = new Audio(meeting.audioUrl)
+      audioRef.current.addEventListener('loadedmetadata', () => {
+        setAudioDuration(audioRef.current.duration)
+      })
+      audioRef.current.addEventListener('timeupdate', () => {
+        setAudioCurrentTime(audioRef.current.currentTime)
+      })
+      audioRef.current.addEventListener('ended', () => {
+        setPlayingAudio(false)
+      })
+    }
+    return () => {
+      if (audioRef.current) {
+        audioRef.current.pause()
+        audioRef.current.src = ''
+      }
+    }
+  }, [meeting.audioUrl])
+
+  const handlePlayPause = () => {
+    if (!audioRef.current) return
+    if (playingAudio) {
+      audioRef.current.pause()
+    } else {
+      audioRef.current.play()
+    }
+    setPlayingAudio(!playingAudio)
+  }
+
+  const handleSeek = (e) => {
+    if (!audioRef.current) return
+    const rect = e.currentTarget.getBoundingClientRect()
+    const percent = (e.clientX - rect.left) / rect.width
+    const newTime = percent * audioDuration
+    audioRef.current.currentTime = newTime
+    setAudioCurrentTime(newTime)
+  }
+
+  const handleVolumeChange = (e) => {
+    const vol = parseFloat(e.target.value)
+    setAudioVolume(vol)
+    if (audioRef.current) {
+      audioRef.current.volume = vol
+      audioRef.current.muted = false
+    }
+    setAudioMuted(false)
+  }
+
+  const handleMuteToggle = () => {
+    if (audioRef.current) {
+      audioRef.current.muted = !audioMuted
+    }
+    setAudioMuted(!audioMuted)
+  }
+
+  const formatTime = (seconds) => {
+    const mins = Math.floor(seconds / 60)
+    const secs = Math.floor(seconds % 60)
+    return `${mins}:${secs.toString().padStart(2, '0')}`
+  }
+
+  const handleSaveNotes = () => {
+    meetingStore.updateMeetingNotes(meeting.id, notes)
+    setEditingNotes(false)
+  }
+
+  const handleGenerateSummary = async () => {
+    if (!transcript.trim()) return
+    setGeneratingSummary(true)
+    try {
+      // In a real app, this would call an AI API
+      // For now, generate a structured summary locally
+      const segments = meeting.segments || []
+      const speakerNames = [...new Set(segments.map(s => s.speaker).filter(Boolean))]
+      const duration = meeting.duration || 0
+      const mins = Math.floor(duration / 60000)
+      
+      const generatedSummary = `
+# Meeting Summary: ${meeting.name}
+
+**Date:** ${new Date(meeting.createdAt).toLocaleDateString()}
+**Duration:** ${mins} minutes
+**Participants:** ${speakerNames.join(', ') || 'Unknown'}
+**Mode:** ${meeting.autoDetectMode ? 'Auto-detect' : 'Manual enrollment'}
+
+## Key Discussion Points
+${segments.slice(0, 5).map((seg, i) => {
+  const text = seg.text || '[No transcript available]'
+  return `${i + 1}. **${seg.speaker}:** ${text.substring(0, 150)}${text.length > 150 ? '...' : ''}`
+}).join('\n')}
+
+## Action Items
+- Review the full transcript for detailed action items
+- Follow up on decisions made during the meeting
+- Share meeting notes with relevant stakeholders
+
+## Statistics
+- Total segments: ${segments.length}
+- Speakers identified: ${speakerNames.length}
+- Share of voice: ${Object.entries(meeting.shareOfVoice || {}).map(([k, v]) => `${k}: ${v.toFixed(1)}%`).join(', ')}
+      `.trim()
+
+      setSummary(generatedSummary)
+      meetingStore.updateMeetingSummary(meeting.id, generatedSummary)
+    } catch (err) {
+      console.error('Failed to generate summary:', err)
+    } finally {
+      setGeneratingSummary(false)
+    }
+  }
+
+  const handleSendChat = async () => {
+    if (!chatInput.trim()) return
+    const userMessage = chatInput.trim()
+    setChatInput('')
+    setSendingChat(true)
+
+    // Add user message
+    const userMsg = { role: 'user', content: userMessage }
+    setChatMessages(prev => [...prev, userMsg])
+    meetingStore.addChatMessage(meeting.id, userMsg)
+
+    try {
+      // Simulate AI response - in real app, call an LLM API with meeting context
+      const context = `
+Meeting: ${meeting.name}
+Transcript: ${transcript.substring(0, 3000)}
+Summary: ${summary || 'Not generated yet'}
+Notes: ${notes || 'No notes yet'}
+      `
+      
+      // Simple keyword-based responses for demo
+      let response = ''
+      const lowerQuery = userMessage.toLowerCase()
+      
+      if (lowerQuery.includes('summary') || lowerQuery.includes('summarize')) {
+        response = summary || 'No summary generated yet. Click "Generate Summary" in the Summary tab.'
+      } else if (lowerQuery.includes('action') || lowerQuery.includes('todo') || lowerQuery.includes('task')) {
+        response = 'Based on the transcript, key action items would need to be extracted from the full discussion. Consider generating a summary first for better context.'
+      } else if (lowerQuery.includes('who') || lowerQuery.includes('speaker') || lowerQuery.includes('said')) {
+        const speakers = [...new Set((meeting.segments || []).map(s => s.speaker).filter(Boolean))]
+        response = `Speakers in this meeting: ${speakers.join(', ') || 'None identified'}`
+      } else if (lowerQuery.includes('duration') || lowerQuery.includes('long')) {
+        const mins = Math.floor((meeting.duration || 0) / 60000)
+        response = `The meeting lasted approximately ${mins} minutes.`
+      } else if (lowerQuery.includes('topic') || lowerQuery.includes('discuss')) {
+        response = 'The meeting covered various topics. Check the Transcript tab for the full conversation flow, or generate a Summary for key discussion points.'
+      } else {
+        response = `I understand you're asking about "${userMessage}". For detailed answers, I'd need access to an LLM API with the full meeting context. Currently, I can help with: summaries, action items, speaker info, duration, and topics discussed.`
+      }
+
+      const assistantMsg = { role: 'assistant', content: response }
+      setChatMessages(prev => [...prev, assistantMsg])
+      meetingStore.addChatMessage(meeting.id, assistantMsg)
+    } catch (err) {
+      console.error('Chat error:', err)
+      const errorMsg = { role: 'assistant', content: 'Sorry, I encountered an error. Please try again.' }
+      setChatMessages(prev => [...prev, errorMsg])
+      meetingStore.addChatMessage(meeting.id, errorMsg)
+    } finally {
+      setSendingChat(false)
+    }
+  }
+
+  const handleSaveName = () => {
+    if (meetingName.trim() && meetingName !== meeting.name) {
+      meetingStore.updateMeetingName(meeting.id, meetingName.trim())
+    }
+    setEditingName(false)
+  }
+
+  const handleCopyTranscript = () => {
+    navigator.clipboard.writeText(transcript)
+  }
+
+  const handleExport = () => {
+    meetingStore.exportMeeting(meeting.id)
+  }
+
+  const handleDelete = () => {
+    if (window.confirm('Delete this meeting permanently?')) {
+      meetingStore.deleteMeeting(meeting.id)
+      onClose()
+    }
+  }
+
+  const tabs = [
+    { id: 'transcript', label: 'Transcript', icon: FileTextIcon },
+    { id: 'summary', label: 'AI Summary', icon: SparklesIcon },
+    { id: 'chat', label: 'AI Chat', icon: MessageSquareIcon },
+    { id: 'notes', label: 'My Notes', icon: PenIcon }
+  ]
+
+  const colors = {
+    light: { bg: '#f8fafc', surface: '#fff', surfaceHover: '#f1f5f9', border: '#e2e8f0', text: '#0f172a', textSecondary: '#475569', textMuted: '#94a3b8', primary: '#3b82f6', primaryHover: '#2563eb', success: '#10b981', danger: '#ef4444' },
+    dark: { bg: '#0f172a', surface: '#1e293b', surfaceHover: '#334155', border: '#334155', text: '#f1f5f9', textSecondary: '#cbd5e1', textMuted: '#64748b', primary: '#60a5fa', primaryHover: '#3b82f6', success: '#34d399', danger: '#f87171' }
+  }[theme]
+
+  return (
+    <div 
+      className="meeting-detail-overlay"
+      style={{
+        position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
+        background: colors.bg, zIndex: 1000,
+        display: 'flex', flexDirection: 'column'
+      }}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="meeting-detail-title"
+    >
+      {/* Header */}
+      <header style={{
+        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+        padding: '16px 24px', borderBottom: `1px solid ${colors.border}`,
+        background: colors.surface, flexShrink: 0
+      }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+          <button
+            className="icon-btn"
+            onClick={onClose}
+            aria-label="Close meeting detail"
+            style={{ color: colors.textSecondary }}
+          >
+            <ChevronLeftIcon size={24} />
+          </button>
+          
+          {editingName ? (
+            <input
+              type="text"
+              value={meetingName}
+              onChange={(e) => setMeetingName(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && handleSaveName()}
+              onBlur={handleSaveName}
+              autoFocus
+              style={{
+                fontSize: '1.25rem', fontWeight: 600, color: colors.text,
+                background: 'transparent', border: `1px solid ${colors.primary}`,
+                borderRadius: '6px', padding: '4px 12px', outline: 'none', minWidth: '200px'
+              }}
+            />
+          ) : (
+            <h1 id="meeting-detail-title" style={{
+              margin: 0, fontSize: '1.25rem', fontWeight: 600, color: colors.text,
+              cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px'
+            }} onDoubleClick={() => setEditingName(true)}>
+              {meetingName}
+              <EditIcon size={16} style={{ color: colors.textMuted, opacity: 0.5 }} />
+            </h1>
+          )}
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <button
+            className="btn secondary"
+            onClick={handleExport}
+            aria-label="Export meeting"
+            style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
+          >
+            <DownloadIcon size={16} /> Export
+          </button>
+          <button
+            className="btn danger"
+            onClick={handleDelete}
+            aria-label="Delete meeting"
+            style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
+          >
+            <TrashIcon size={16} /> Delete
+          </button>
+        </div>
+      </header>
+
+      {/* Tab Bar */}
+      <div style={{
+        display: 'flex', borderBottom: `1px solid ${colors.border}`,
+        background: colors.surface, flexShrink: 0, overflowX: 'auto'
+      }}>
+        {tabs.map(tab => {
+          const Icon = tab.icon
+          const isActive = activeTab === tab.id
+          return (
+            <button
+              key={tab.id}
+              onClick={() => setActiveTab(tab.id)}
+              style={{
+                padding: '12px 20px', border: 'none', background: 'transparent',
+                color: isActive ? colors.primary : colors.textMuted,
+                fontSize: '0.875rem', fontWeight: 500, cursor: 'pointer',
+                display: 'flex', alignItems: 'center', gap: '8px',
+                borderBottom: `2px solid ${isActive ? colors.primary : 'transparent'}`,
+                marginBottom: '-1px', whiteSpace: 'nowrap',
+                transition: 'all 0.2s ease'
+              }}
+              aria-selected={isActive}
+              role="tab"
+            >
+              <Icon size={16} /> {tab.label}
+            </button>
+          )
+        })}
+      </div>
+
+      {/* Tab Content */}
+      <div style={{ flex: 1, overflow: 'auto', display: 'flex', flexDirection: 'column' }}>
+        {/* Audio Player Bar (shown when audio available) */}
+        {meeting.audioUrl && (
+          <div style={{
+            padding: '12px 24px', borderBottom: `1px solid ${colors.border}`,
+            background: colors.surface, display: 'flex', alignItems: 'center', gap: '16px',
+            flexShrink: 0
+          }}>
+            <button
+              className="icon-btn"
+              onClick={handlePlayPause}
+              aria-label={playingAudio ? 'Pause' : 'Play'}
+              style={{ color: colors.primary, fontSize: '1.5rem' }}
+            >
+              {playingAudio ? <PauseIcon size={24} /> : <PlayIcon size={24} />}
+            </button>
+            <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: '12px' }}>
+              <div style={{ flex: 1, height: '4px', background: colors.border, borderRadius: '2px', cursor: 'pointer', position: 'relative' }}
+                onClick={handleSeek}>
+                <div style={{
+                  height: '100%', background: colors.primary, borderRadius: '2px',
+                  width: audioDuration > 0 ? `${(audioCurrentTime / audioDuration) * 100}%` : '0%'
+                }} />
+                <div style={{
+                  position: 'absolute', top: '50%', transform: 'translate(-50%, -50%)',
+                  width: '12px', height: '12px', background: colors.primary, borderRadius: '50%',
+                  left: audioDuration > 0 ? `${(audioCurrentTime / audioDuration) * 100}%` : '0%'
+                }} />
+              </div>
+              <span style={{ fontSize: '0.75rem', color: colors.textMuted, fontFamily: 'monospace', minWidth: '90px' }}>
+                {formatTime(audioCurrentTime)} / {formatTime(audioDuration)}
+              </span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <button className="icon-btn" onClick={handleMuteToggle} aria-label={audioMuted ? 'Unmute' : 'Mute'} style={{ color: colors.textSecondary }}>
+                {audioMuted ? <VolumeXIcon size={18} /> : <VolumeIcon size={18} />}
+              </button>
+              <input
+                type="range" min="0" max="1" step="0.1" value={audioMuted ? 0 : audioVolume}
+                onChange={handleVolumeChange} disabled={audioMuted}
+                style={{ width: '80px', accentColor: colors.primary }}
+                aria-label="Volume"
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Transcript Tab */}
+        {activeTab === 'transcript' && (
+          <div style={{ flex: 1, padding: '24px', overflow: 'auto' }}>
+            <div style={{ maxWidth: '900px', margin: '0 auto' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
+                <h2 style={{ margin: 0, color: colors.text }}>Full Transcript</h2>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button
+                    className="btn secondary"
+                    onClick={handleCopyTranscript}
+                    aria-label="Copy transcript"
+                    style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
+                  >
+                    <CopyIcon size={16} /> Copy
+                  </button>
+                  <button
+                    className={editingTranscript ? 'btn primary' : 'btn secondary'}
+                    onClick={() => {
+                      if (editingTranscript) {
+                        setTranscript(editTranscriptText)
+                        meetingStore.updateMeetingTranscript(meeting.id, editTranscriptText)
+                        setEditingTranscript(false)
+                      } else {
+                        setEditTranscriptText(transcript)
+                        setEditingTranscript(true)
+                      }
+                    }}
+                    style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
+                  >
+                    {editingTranscript ? <SaveIcon size={16} /> : <EditIcon size={16} />}
+                    {editingTranscript ? 'Save' : 'Edit'}
+                  </button>
+                </div>
+              </div>
+
+              {editingTranscript ? (
+                <textarea
+                  value={editTranscriptText}
+                  onChange={(e) => setEditTranscriptText(e.target.value)}
+                  style={{
+                    width: '100%', minHeight: '500px', padding: '16px',
+                    border: `1px solid ${colors.primary}`, borderRadius: '8px',
+                    background: colors.bg, color: colors.text, fontSize: '0.875rem',
+                    fontFamily: 'JetBrains Mono, monospace', lineHeight: 1.6,
+                    outline: 'none', resize: 'vertical'
+                  }}
+                />
+              ) : (
+                <div style={{
+                  background: colors.surface, border: `1px solid ${colors.border}`,
+                  borderRadius: '8px', padding: '24px',
+                  fontFamily: 'JetBrains Mono, monospace', fontSize: '0.875rem',
+                  lineHeight: 1.7, color: colors.text, whiteSpace: 'pre-wrap',
+                  wordBreak: 'break-word'
+                }}>
+                  {transcript || (
+                    <div style={{ textAlign: 'center', color: colors.textMuted, padding: '48px' }}>
+                      <FileTextIcon size={48} style={{ marginBottom: '16px', opacity: 0.5 }} />
+                      <p>No transcript available for this meeting.</p>
+                      <p style={{ fontSize: '0.875rem', marginTop: '8px' }}>
+                        Record a meeting or upload an audio file to generate a transcript.
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Summary Tab */}
+        {activeTab === 'summary' && (
+          <div style={{ flex: 1, padding: '24px', overflow: 'auto' }}>
+            <div style={{ maxWidth: '900px', margin: '0 auto' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
+                <h2 style={{ margin: 0, color: colors.text }}>AI Meeting Summary</h2>
+                <button
+                  className="btn primary"
+                  onClick={handleGenerateSummary}
+                  disabled={generatingSummary || !transcript.trim()}
+                  style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
+                >
+                  {generatingSummary ? (
+                    <>
+                      <svg className="spin" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                        <circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
+                        <path d="M12 2a10 10 0 0 1 10 10" strokeOpacity="1" strokeLinecap="round" />
+                      </svg>
+                      Generating...
+                    </>
+                  ) : (
+                    <>
+                      <SparklesIcon size={16} /> Generate Summary
+                    </>
+                  )}
+                </button>
+              </div>
+
+              <div style={{
+                background: colors.surface, border: `1px solid ${colors.border}`,
+                borderRadius: '8px', minHeight: '400px'
+              }}>
+                {summary ? (
+                  <div style={{ padding: '24px', lineHeight: 1.7, color: colors.text }}>
+                    {summary.split('\n').map((line, i) => (
+                      <div key={i} style={{ marginBottom: line.startsWith('#') ? '16px' : '8px' }}>
+                        {line.startsWith('## ') && <h3 style={{ margin: '16px 0 8px', color: colors.text }}>{line.replace('## ', '')}</h3>}
+                        {line.startsWith('# ') && <h2 style={{ margin: '8px 0', color: colors.text }}>{line.replace('# ', '')}</h2>}
+                        {line.startsWith('- ') && <div style={{ marginLeft: '16px', paddingLeft: '12px', borderLeft: `2px solid ${colors.primary}` }}>{line}</div>}
+                        {!line.startsWith('#') && !line.startsWith('-') && line.trim() && <p style={{ margin: '8px 0' }}>{line}</p>}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '400px', textAlign: 'center', padding: '32px' }}>
+                    <SparklesIcon size={64} style={{ color: colors.textMuted, opacity: 0.5, marginBottom: '16px' }} />
+                    <h3 style={{ margin: '0 0 8px', color: colors.text }}>No summary generated yet</h3>
+                    <p style={{ color: colors.textMuted, marginBottom: '24px', maxWidth: '400px' }}>
+                      Click "Generate Summary" to create an AI-powered summary of this meeting based on the transcript.
+                    </p>
+                    <button
+                      className="btn primary"
+                      onClick={handleGenerateSummary}
+                      disabled={generatingSummary || !transcript.trim()}
+                      style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
+                    >
+                      <SparklesIcon size={18} /> Generate Summary Now
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Chat Tab */}
+        {activeTab === 'chat' && (
+          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+            <div style={{ flex: 1, overflow: 'auto', padding: '24px' }}>
+              <div style={{ maxWidth: '900px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                {chatMessages.length === 0 ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '300px', textAlign: 'center', color: colors.textMuted }}>
+                    <MessageSquareIcon size={48} style={{ opacity: 0.5, marginBottom: '16px' }} />
+                    <h3 style={{ margin: '0 0 8px', color: colors.text }}>Start a conversation</h3>
+                    <p style={{ margin: 0, maxWidth: '400px' }}>
+                      Ask questions about this meeting. Try: "What were the key decisions?", "Who spoke the most?", "Summarize action items", or "What did [speaker] say about [topic]?"
+                    </p>
+                  </div>
+                ) : (
+                  chatMessages.map((msg, i) => (
+                    <div key={i} style={{
+                      display: 'flex', gap: '12px', maxWidth: '85%',
+                      alignSelf: msg.role === 'user' ? 'flex-end' : 'flex-start',
+                      flexDirection: msg.role === 'user' ? 'row-reverse' : 'row'
+                    }}>
+                      <div style={{
+                        width: '32px', height: '32px', borderRadius: '50%',
+                        background: msg.role === 'user' ? colors.primary : colors.surfaceHover,
+                        display: 'flex', alignItems: 'center', justifyContent: 'center',
+                        flexShrink: 0, border: msg.role === 'assistant' ? `1px solid ${colors.border}` : 'none'
+                      }}>
+                        {msg.role === 'user' ? <MicIcon size={16} style={{ color: 'white' }} /> : <SparklesIcon size={16} style={{ color: colors.primary }} />}
+                      </div>
+                      <div style={{
+                        padding: '12px 16px', borderRadius: '12px',
+                        background: msg.role === 'user' ? colors.primary : colors.surface,
+                        border: msg.role === 'assistant' ? `1px solid ${colors.border}` : 'none',
+                        maxWidth: '100%'
+                      }}>
+                        <div style={{ 
+                          color: msg.role === 'user' ? 'white' : colors.text,
+                          lineHeight: 1.6, whiteSpace: 'pre-wrap'
+                        }}>
+                          {msg.content}
+                        </div>
+                        <div style={{
+                          fontSize: '0.65rem', marginTop: '6px', opacity: 0.7,
+                          color: msg.role === 'user' ? 'rgba(255,255,255,0.7)' : colors.textMuted
+                        }}>
+                          {new Date(msg.timestamp).toLocaleTimeString()}
+                        </div>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
+            {/* Chat Input */}
+            <div style={{
+              padding: '16px 24px', borderTop: `1px solid ${colors.border}`,
+              background: colors.surface, flexShrink: 0
+            }}>
+              <div style={{ maxWidth: '900px', margin: '0 auto', display: 'flex', gap: '12px' }}>
+                <input
+                  type="text"
+                  value={chatInput}
+                  onChange={(e) => setChatInput(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && !sendingChat && handleSendChat()}
+                  placeholder="Ask about this meeting..."
+                  disabled={sendingChat}
+                  style={{
+                    flex: 1, padding: '12px 16px', borderRadius: '24px',
+                    border: `1px solid ${colors.border}`, background: colors.bg,
+                    color: colors.text, fontSize: '0.875rem', outline: 'none'
+                  }}
+                />
+                <button
+                  className="btn primary"
+                  onClick={handleSendChat}
+                  disabled={sendingChat || !chatInput.trim()}
+                  style={{ padding: '12px 20px', borderRadius: '24px', display: 'flex', alignItems: 'center', gap: '6px' }}
+                >
+                  {sendingChat ? (
+                    <svg className="spin" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                      <circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
+                      <path d="M12 2a10 10 0 0 1 10 10" strokeOpacity="1" strokeLinecap="round" />
+                    </svg>
+                  ) : (
+                    <SendIcon size={18} />
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Notes Tab */}
+        {activeTab === 'notes' && (
+          <div style={{ flex: 1, padding: '24px', overflow: 'auto' }}>
+            <div style={{ maxWidth: '900px', margin: '0 auto' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
+                <h2 style={{ margin: 0, color: colors.text }}>My Notes</h2>
+                <button
+                  className={editingNotes ? 'btn primary' : 'btn secondary'}
+                  onClick={() => {
+                    if (editingNotes) {
+                      handleSaveNotes()
+                    } else {
+                      setEditingNotes(true)
+                    }
+                  }}
+                  style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
+                >
+                  {editingNotes ? <SaveIcon size={16} /> : <EditIcon size={16} />}
+                  {editingNotes ? 'Save' : 'Edit'}
+                </button>
+              </div>
+
+              {editingNotes ? (
+                <textarea
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="Add your personal notes about this meeting..."
+                  style={{
+                    width: '100%', minHeight: '500px', padding: '16px',
+                    border: `1px solid ${colors.primary}`, borderRadius: '8px',
+                    background: colors.bg, color: colors.text, fontSize: '0.9375rem',
+                    fontFamily: 'Inter, sans-serif', lineHeight: 1.7,
+                    outline: 'none', resize: 'vertical'
+                  }}
+                />
+              ) : (
+                <div style={{
+                  background: colors.surface, border: `1px solid ${colors.border}`,
+                  borderRadius: '8px', minHeight: '500px', padding: '24px',
+                  color: colors.text, lineHeight: 1.7, whiteSpace: 'pre-wrap',
+                  fontFamily: 'Inter, sans-serif', fontSize: '0.9375rem'
+                }}>
+                  {notes || (
+                    <div style={{ color: colors.textMuted, textAlign: 'center', paddingTop: '100px' }}>
+                      <PenIcon size={48} style={{ opacity: 0.5, marginBottom: '16px' }} />
+                      <p>No notes yet. Click "Edit" to start writing.</p>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+export default MeetingDetail
