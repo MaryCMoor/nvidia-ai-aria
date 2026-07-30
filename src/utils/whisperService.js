@@ -164,27 +164,55 @@ export function createStreamingTranscription(options) {
     /**
      * Send raw PCM audio data (16kHz, mono, 16-bit)
      * @param {ArrayBuffer|Float32Array|Int16Array} audioData
+     * @param {number} [inputSampleRate=48000] - Sample rate of input audio
      */
-    sendAudio(audioData) {
+    sendAudio(audioData, inputSampleRate = 48000) {
       if (!isConnected || ws?.readyState !== WebSocket.OPEN) return false
       
       let buffer
+      // Convert to Float32Array first
+      let float32Data
       if (audioData instanceof Float32Array) {
-        // Convert float32 [-1, 1] to int16
-        buffer = new Int16Array(audioData.length)
-        for (let i = 0; i < audioData.length; i++) {
-          const s = Math.max(-1, Math.min(1, audioData[i]))
-          buffer[i] = s < 0 ? s * 0x8000 : s * 0x7FFF
-        }
-        ws.send(buffer.buffer)
+        float32Data = audioData
       } else if (audioData instanceof Int16Array) {
-        ws.send(audioData.buffer)
+        float32Data = new Float32Array(audioData.length)
+        for (let i = 0; i < audioData.length; i++) {
+          float32Data[i] = audioData[i] / 32768
+        }
       } else if (audioData instanceof ArrayBuffer) {
-        ws.send(audioData)
+        // Assume Int16Array
+        const int16 = new Int16Array(audioData)
+        float32Data = new Float32Array(int16.length)
+        for (let i = 0; i < int16.length; i++) {
+          float32Data[i] = int16[i] / 32768
+        }
       } else {
         console.warn('Unsupported audio data type')
         return false
       }
+      
+      // Resample from inputSampleRate to 16000 Hz if needed
+      let processedData = float32Data
+      if (inputSampleRate !== 16000) {
+        const ratio = 16000 / inputSampleRate
+        const outputLength = Math.round(float32Data.length * ratio)
+        processedData = new Float32Array(outputLength)
+        for (let i = 0; i < outputLength; i++) {
+          const srcIndex = i / ratio
+          const srcIndexFloor = Math.floor(srcIndex)
+          const srcIndexCeil = Math.min(srcIndexFloor + 1, float32Data.length - 1)
+          const frac = srcIndex - srcIndexFloor
+          processedData[i] = float32Data[srcIndexFloor] * (1 - frac) + float32Data[srcIndexCeil] * frac
+        }
+      }
+      
+      // Convert float32 [-1, 1] to int16
+      buffer = new Int16Array(processedData.length)
+      for (let i = 0; i < processedData.length; i++) {
+        const s = Math.max(-1, Math.min(1, processedData[i]))
+        buffer[i] = s < 0 ? s * 0x8000 : s * 0x7FFF
+      }
+      ws.send(buffer.buffer)
       return true
     },
 

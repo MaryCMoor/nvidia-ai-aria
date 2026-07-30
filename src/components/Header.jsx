@@ -1,7 +1,7 @@
 import React from 'react'
-import { SunIcon, MoonIcon, UsersIcon, BarChartIcon, MicIcon, MenuIcon, XIcon, PlayIcon, StopIcon } from './Icons'
+import { SunIcon, MoonIcon, UsersIcon, BarChartIcon, MicIcon, MenuIcon, XIcon, PlayIcon, StopIcon, WifiIcon, WifiOffIcon, DownloadIcon } from './Icons'
 
-function Header({ theme, onThemeToggle, recordingState, speakerCount, enrolledCount, onSidebarToggle, sidebarOpen, autoDetectMode, onStartRecording, onStopRecording, hasRecording, onOpenPlayback }) {
+function Header({ theme, onThemeToggle, recordingState, speakerCount, enrolledCount, onSidebarToggle, sidebarOpen, autoDetectMode, onStartRecording, onStopRecording, hasRecording, onOpenPlayback, onExportLogs, backendConnected }) {
   const getStatusConfig = () => {
     switch (recordingState) {
       case 'recording':
@@ -16,7 +16,7 @@ function Header({ theme, onThemeToggle, recordingState, speakerCount, enrolledCo
   }
   
   const status = getStatusConfig()
-  
+
   return (
     <header className="header" role="banner">
       <div className="header-left">
@@ -36,22 +36,29 @@ function Header({ theme, onThemeToggle, recordingState, speakerCount, enrolledCo
               <line x1="12" y1="19" x2="12" y2="22" />
             </svg>
           </div>
-          <span>Voice Analyzer</span>
+          <span>ASIC - ARIA Ensemble</span>
         </div>
-        <span className="header-title">Enterprise Meeting Intelligence</span>
       </div>
       
       <div className="header-right">
+        {/* Backend Connection Status */}
+        <div className={`connection-badge ${backendConnected ? 'connected' : 'disconnected'}`}>
+          <span className="connection-dot" aria-hidden="true"></span>
+          <span>{backendConnected ? 'Connected' : 'Disconnected'}</span>
+          {backendConnected ? <WifiIcon size={14} /> : <WifiOffIcon size={14} />}
+        </div>
+        
+        {/* Recording Status Badge */}
         <div className="status-badge">
           <span className={`status-dot ${status.dotClass}`} aria-hidden="true"></span>
           <span>{status.label}</span>
         </div>
-        
+       
         <div className="stat-item">
           <UsersIcon size={14} aria-hidden="true" />
           <span>{speakerCount} <span className="stat-value">Participants</span></span>
         </div>
-        
+       
         <div className="stat-item">
           <MicIcon size={14} aria-hidden="true" />
           <span>{enrolledCount} <span className="stat-value">Enrolled</span></span>
@@ -70,7 +77,7 @@ function Header({ theme, onThemeToggle, recordingState, speakerCount, enrolledCo
             <span>Start Meeting</span>
           </button>
         )}
-        
+       
         {recordingState === 'recording' && (
           <button
             className="btn header-stop-btn danger"
@@ -94,7 +101,18 @@ function Header({ theme, onThemeToggle, recordingState, speakerCount, enrolledCo
             <span>Playback</span>
           </button>
         )}
-        
+
+        {/* Export Logs Button */}
+        <button
+          className="btn header-export-btn secondary"
+          onClick={onExportLogs}
+          aria-label="Export meeting logs"
+          title="Export meeting logs"
+        >
+          <DownloadIcon size={18} />
+          <span>Export</span>
+        </button>
+       
         <button
           className="theme-toggle-btn"
           onClick={onThemeToggle}
