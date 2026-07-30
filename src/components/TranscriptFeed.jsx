@@ -11,20 +11,25 @@ function TranscriptFeed({
   setEditingText,
   onSegmentEdit,
   onSegmentSave,
-  onSegmentCancel
+  onSegmentCancel,
+  liveTranscriptBoxes = [],
+  isStreaming = false,
 }) {
   const listRef = useRef(null)
   const isUserScrollingRef = useRef(false)
-  
+
   // Auto-scroll to latest segment (unless user is scrolling)
   useEffect(() => {
-    if (segments.length > 0 && !isUserScrollingRef.current && listRef.current) {
+    if (isStreaming && liveTranscriptBoxes.length > 0 && listRef.current) {
+      const lastElement = listRef.current.lastElementChild
+      if (lastElement) lastElement.scrollIntoView({ behavior: 'smooth', block: 'end' })
+    } else if (segments.length > 0 && !isUserScrollingRef.current && listRef.current) {
       const lastElement = listRef.current.lastElementChild
       if (lastElement) {
         lastElement.scrollIntoView({ behavior: 'smooth', block: 'end' })
       }
     }
-  }, [segments.length])
+  }, [segments.length, liveTranscriptBoxes.length])
 
   const handleScroll = useCallback(() => {
     if (!listRef.current) return
@@ -45,6 +50,50 @@ function TranscriptFeed({
     if (speakerName === 'Unknown Speaker') return 'var(--unknown)'
     return 'var(--speaker-0)'
   }, [speakers])
+
+  if (isStreaming && liveTranscriptBoxes.length > 0) {
+    return (
+      <div className="transcript-feed" role="region" aria-label="Live meeting transcript" aria-live="polite">
+        <div className="transcript-header">
+          <span className="transcript-title">
+            <MicIcon size={14} aria-hidden="true" />
+            Live Transcript
+          </span>
+          <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <span className="live-dot" aria-hidden="true"></span>
+            {liveTranscriptBoxes.length} speaker box{liveTranscriptBoxes.length !== 1 ? 'es' : ''}
+          </span>
+        </div>
+        <div ref={listRef} className="transcript-list" onScroll={handleScroll} role="log" aria-live="polite" aria-atomic="false">
+          {liveTranscriptBoxes.map((box, index) => {
+            const isCurrent = index === liveTranscriptBoxes.length - 1 && !box.isFinal
+            const speakerColor = getSpeakerColor(box.speaker)
+            return (
+              <div key={box.id} className={`transcript-segment ${isCurrent ? 'current' : ''}`} role="article" aria-label={`${box.speaker} live transcript`}>
+                <div className="segment-header">
+                  <span
+                    className="segment-speaker-badge"
+                    style={{
+                      background: `${speakerColor}20`,
+                      color: speakerColor,
+                      border: `1px solid ${speakerColor}40`
+                    }}
+                  >
+                    🎙️ {box.speaker}
+                    {isCurrent && <span className="live-dot" aria-hidden="true"></span>}
+                  </span>
+                </div>
+                <div className="segment-text">
+                  {box.text}
+                  {isCurrent && <span className="typing-cursor">▋</span>}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      </div>
+    )
+  }
 
   if (segments.length === 0) {
     return (
@@ -79,7 +128,7 @@ function TranscriptFeed({
           {segments.length} segment{segments.length !== 1 ? 's' : ''}
         </span>
       </div>
-      
+
       <div
         ref={listRef}
         className="transcript-list"
@@ -94,7 +143,7 @@ function TranscriptFeed({
           const speakerColor = getSpeakerColor(segment.speaker)
           const isSilence = segment.speaker === 'Silence'
           const isUnknown = segment.speaker === 'Unknown Speaker'
-          
+
           return (
             <div
               key={segment.id}
@@ -115,7 +164,7 @@ function TranscriptFeed({
                   {isSilence ? '🔇' : isUnknown ? '❓' : '🎙️'}
                   {segment.speaker}
                 </span>
-                
+
                 <div className="segment-timestamps">
                   <span>{formatTime(segment.startTimestamp)}</span>
                   <span aria-hidden="true">→</span>
@@ -132,7 +181,7 @@ function TranscriptFeed({
                   )}
                 </div>
               </div>
-              
+
               {isEditing ? (
                 <>
                   <textarea
@@ -204,7 +253,7 @@ function TranscriptFeed({
                       </span>
                     )}
                   </div>
-                  
+
                   {!isSilence && (
                     <div className="segment-actions">
                       <button

@@ -1,5 +1,5 @@
 import React from 'react'
-import { MicIcon, SettingsIcon } from './Icons'
+import { MicIcon } from './Icons'
 
 function MicrophonePermission({ theme, onGranted, onDismissed, isRequesting }) {
   const [permissionState, setPermissionState] = React.useState('prompt') // 'prompt' | 'granted' | 'denied' | 'unsupported'
@@ -86,7 +86,7 @@ function MicrophonePermission({ theme, onGranted, onDismissed, isRequesting }) {
           </div>
           <h3>Microphone Not Supported</h3>
           <p>Your browser does not support microphone access. Please use a modern browser like Chrome, Firefox, Edge, or Safari.</p>
-          <button className="btn primary" onClick={onDismissed}>Continue Anyway</button>
+          <button className="btn primary" onClick={onDismissed}>Continue Without Microphone</button>
         </div>
       </div>
     )
@@ -180,8 +180,8 @@ function MicrophonePermission({ theme, onGranted, onDismissed, isRequesting }) {
               {isRequesting ? 'Requesting...' : 'Allow Microphone Access'}
             </button>
           )}
-          <button 
-            className="btn ghost" 
+          <button
+            className="btn ghost"
             onClick={onDismissed}
             disabled={isRequesting}
             style={{ flex: 1 }}

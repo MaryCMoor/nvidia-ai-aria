@@ -314,7 +314,9 @@ body {
   z-index: 200;
   animation: modalIn 200ms ease-out;
   min-width: 320px;
-  max-width: 560px;
+  max-width: 520px;
+  max-height: 480px;
+  overflow-y: auto;
 }
 
 .info-popover-content h3 {
@@ -2605,4 +2607,29 @@ body {
 
 @keyframes spin {
   to { transform: rotate(360deg); }
+}
+
+.live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--danger);
+  display: inline-block;
+  animation: pulse-dot 1.2s ease-in-out infinite;
+}
+
+@keyframes pulse-dot {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.8); }
+}
+
+.typing-cursor {
+  animation: blink-cursor 0.8s step-end infinite;
+  color: var(--primary);
+  margin-left: 2px;
+}
+
+@keyframes blink-cursor {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
 }

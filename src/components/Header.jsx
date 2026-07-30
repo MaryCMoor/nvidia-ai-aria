@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react'
-import { SunIcon, MoonIcon, UsersIcon, BarChartIcon, MicIcon, MenuIcon, XIcon, PlayIcon, StopIcon, WifiIcon, WifiOffIcon, DownloadIcon, InfoIcon } from './Icons'
+import { SunIcon, MoonIcon, UsersIcon, BarChartIcon, MicIcon, MenuIcon, XIcon, PlayIcon, StopIcon, WifiIcon, WifiOffIcon, DownloadIcon, InfoIcon, UploadIcon } from './Icons'
 
-function Header({ theme, onThemeToggle, recordingState, speakerCount, enrolledCount, onSidebarToggle, sidebarOpen, autoDetectMode, onStartRecording, onStopRecording, hasRecording, onOpenPlayback, onExportLogs, backendConnected }) {
+function Header({ theme, onThemeToggle, recordingState, speakerCount, enrolledCount, onSidebarToggle, sidebarOpen, autoDetectMode, onStartRecording, onStopRecording, hasRecording, onOpenPlayback, onExportLogs, backendConnected, onUploadRecording }) {
   const getStatusConfig = () => {
     switch (recordingState) {
       case 'recording':
@@ -36,22 +36,21 @@ function Header({ theme, onThemeToggle, recordingState, speakerCount, enrolledCo
   }, [showInfo])
 
   const infoContent = (
-    <div style={{ maxWidth: '520px', padding: '8px 0' }}>
-      <h3 id="info-title" style={{ margin: '0 0 16px', fontSize: '1rem', fontWeight: 600, color: 'var(--text)' }}>About ARIA Ensemble</h3>
-      <div style={{ fontSize: '0.8125rem', lineHeight: 1.6, color: 'var(--text-secondary)' }}>
-        <p style={{ margin: '0 0 12px' }}><strong>The "In-Person Boardroom" Speaker Attribution & Task Gap</strong></p>
-        <p style={{ margin: '0 0 12px' }}>Virtual meeting platforms easily attribute speech when participants join from separate, isolated devices. However, during in-person meetings, multiple participants share a single physical room microphone. Standard transcription software cannot distinguish between speakers on a single audio channel, resulting in a single, un-attributed "wall of text" labeled under a generic name like "Conference Room A."</p>
-        <p style={{ margin: '0 0 12px' }}>Furthermore, critical action items, decisions, and task assignments get buried inside this dense, continuous wall of text. Without an automated extraction mechanism, meeting minutes are often delayed, incomplete, or entirely forgotten, meaning teams must manually read back through transcripts to find out who promised to do what.</p>
-        <p style={{ margin: '0 0 12px' }}><strong>Impact:</strong></p>
-        <ul style={{ margin: '0 0 12px', paddingLeft: '20px' }}>
-          <li style={{ marginBottom: '6px' }}><strong>Post-Meeting Friction:</strong> Project managers and assistants spend significant time retroactively editing meeting logs to assign statements to their rightful speakers and manually compiling action items.</li>
-          <li style={{ marginBottom: '6px' }}><strong>Loss of Accountability:</strong> Task deadlines are missed because the specific commitments made in physical meetings lack automated, immediate documentation and explicit owner-attribution.</li>
-          <li style={{ marginBottom: '6px' }}><strong>Complex Backend Requirement:</strong> Bridging the gap between physical-world boardroom audio and advanced AI models requires a seamless, low-latency streaming pipeline that can capture audio from a browser and process it instantly on a server without breaking the flow of a meeting.</li>
+      <div style={{ maxWidth: '480px', padding: '8px 0' }}>
+      <h3 id="info-title" style={{ margin: '0 0 12px', fontSize: '1rem', fontWeight: 600, color: 'var(--text)' }}>About ARIA Ensemble</h3>
+      <div style={{ fontSize: '0.8125rem', lineHeight: 1.5, color: 'var(--text-secondary)', maxHeight: '400px', overflowY: 'auto' }}>
+        <p style={{ margin: '0 0 10px' }}><strong>The "In-Person Boardroom" Speaker Attribution & Task Gap</strong></p>
+        <p style={{ margin: '0 0 10px' }}>In-person meetings share a single room microphone, so standard transcription can't distinguish speakers — producing an unattributed "wall of text." Action items get buried and are often missed.</p>
+        <p style={{ margin: '0 0 10px' }}><strong>Impact:</strong></p>
+        <ul style={{ margin: '0 0 10px', paddingLeft: '20px' }}>
+          <li style={{ marginBottom: '4px' }}><strong>Post-Meeting Friction:</strong> PMs spend time retroactively assigning statements and compiling action items.</li>
+          <li style={{ marginBottom: '4px' }}><strong>Loss of Accountability:</strong> Task deadlines missed without automated, owner-attributed documentation.</li>
+          <li style={{ marginBottom: '4px' }}><strong>Complex Backend:</strong> Requires a low-latency streaming pipeline from browser to server.</li>
         </ul>
-        <p style={{ margin: '0' }}><strong>BLUF (Bottom Line Up Front):</strong></p>
-        <p style={{ margin: '8px 0 0' }}>ARIA Ensemble (Acoustic Real-time Identification & Attribution) is an enterprise meeting assistant consisting of a high-performance React frontend and a specialized processing backend.</p>
-        <p style={{ margin: '8px 0 0' }}>The React frontend handles the microphone streaming, sending a real-time audio stream to the server while rendering a canvas-based wave visualizer. The backend processes this stream to run advanced speaker diarization, high-fidelity transcription, and NLP-driven action item extraction.</p>
-        <p style={{ margin: '8px 0 0' }}>These annotated transcript segments are immediately sent back to the frontend, instantly populating an interactive "Meeting Minutes" dashboard where commitments and action items (e.g., "I will follow up" or "Dave, please send that report") are automatically converted into color-coded, speaker-assigned task cards with editable check-boxes—providing teams with a fast-review summary immediately following physical boardroom collaborations.</p>
+        <p style={{ margin: '0 0 8px' }}><strong>BLUF:</strong></p>
+        <p style={{ margin: '4px 0 0' }}>ARIA Ensemble is an enterprise meeting assistant with a React frontend and specialized processing backend.</p>
+        <p style={{ margin: '6px 0 0' }}>The frontend captures audio, streams it to the server, and renders a live wave visualizer. The backend runs speaker diarization, high-fidelity transcription, and NLP-driven action item extraction.</p>
+        <p style={{ margin: '6px 0 0' }}>Annotated segments populate an interactive Meeting Minutes dashboard where commitments are converted into color-coded, speaker-assigned task cards.</p>
       </div>
     </div>
   )
@@ -102,6 +101,19 @@ function Header({ theme, onThemeToggle, recordingState, speakerCount, enrolledCo
           <MicIcon size={14} aria-hidden="true" />
           <span>{enrolledCount} <span className="stat-value">Enrolled</span></span>
         </div>
+
+        {/* Upload Recording Button — always visible, no mic required */}
+        {recordingState !== 'recording' && (
+          <button
+            className="btn header-upload-btn secondary"
+            onClick={onUploadRecording}
+            aria-label="Upload a past meeting recording"
+            title="Upload a past meeting recording for transcription"
+          >
+            <UploadIcon size={18} />
+            <span>Upload Recording</span>
+          </button>
+        )}
 
         {/* One-click Start Meeting button */}
         {recordingState !== 'recording' && (

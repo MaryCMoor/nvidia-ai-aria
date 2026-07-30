@@ -18,16 +18,16 @@ export function useAudioEngine() {
   const enrollmentStartRef = useRef(0)
   const enrollmentTargetRef = useRef(null)
   const autoDetectModeRef = useRef(false)
-  
+
   // Audio buffers for visualization
   const timeDomainDataRef = useRef(new Float32Array(AUDIO_CONSTANTS.FFT_SIZE))
   const frequencyDataRef = useRef(new Uint8Array(AUDIO_CONSTANTS.FFT_SIZE))
-  
+
   // Recording
   const mediaRecorderRef = useRef(null)
   const recordedChunksRef = useRef([])
   const audioBlobRef = useRef(null)
-  
+
   // Callbacks (set by components)
   const onFeaturesRef = useRef(null)
   const onSegmentRef = useRef(null)
@@ -41,23 +41,23 @@ export function useAudioEngine() {
   const initializeAudio = useCallback(async () => {
     try {
       if (audioContextRef.current) return true
-      
+
       const AudioContext = window.AudioContext || window.webkitAudioContext
       if (!AudioContext) {
         throw new Error('Web Audio API not supported')
       }
-      
+
       audioContextRef.current = new AudioContext({ sampleRate: AUDIO_CONSTANTS.SAMPLE_RATE })
       extractorRef.current = new AudioFeatureExtractor(
         audioContextRef.current.sampleRate,
         AUDIO_CONSTANTS.FFT_SIZE
       )
-      
+
       // Resume if suspended (browser policy)
       if (audioContextRef.current.state === 'suspended') {
         await audioContextRef.current.resume()
       }
-      
+
       return true
     } catch (error) {
       console.error('Audio initialization failed:', error)
@@ -70,7 +70,7 @@ export function useAudioEngine() {
   const startMicrophone = useCallback(async () => {
     try {
       await initializeAudio()
-      
+
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
@@ -80,25 +80,25 @@ export function useAudioEngine() {
           channelCount: 1
         }
       })
-      
+
       mediaStreamRef.current = stream
-      
+
       // Create analyser
       analyserRef.current = audioContextRef.current.createAnalyser()
       analyserRef.current.fftSize = AUDIO_CONSTANTS.FFT_SIZE
       analyserRef.current.smoothingTimeConstant = AUDIO_CONSTANTS.SMOOTHING_TIME_CONSTANT
-      
+
       // Connect microphone to analyser
       const source = audioContextRef.current.createMediaStreamSource(stream)
       source.connect(analyserRef.current)
-      
+
       // Create script processor for real-time analysis (deprecated but works)
       // Better: use AudioWorklet when available
       processorRef.current = audioContextRef.current.createScriptProcessor(4096, 1, 1)
       processorRef.current.onaudioprocess = handleAudioProcess
       source.connect(processorRef.current)
       processorRef.current.connect(audioContextRef.current.destination)
-      
+
       onStateChangeRef.current?.('ready')
       return true
     } catch (error) {
@@ -111,9 +111,9 @@ export function useAudioEngine() {
   // Audio processing callback
   const handleAudioProcess = useCallback((event) => {
     if (!analyserRef.current || !extractorRef.current) return
-    
+
     const inputBuffer = event.inputBuffer.getChannelData(0)
-    
+
     // Send raw audio data for streaming transcription (convert to Int16)
     if (onAudioDataRef.current) {
       const int16Data = new Int16Array(inputBuffer.length)
@@ -123,37 +123,37 @@ export function useAudioEngine() {
       }
       onAudioDataRef.current(int16Data)
     }
-    
+
     // Get frequency data
     analyserRef.current.getFloatTimeDomainData(timeDomainDataRef.current)
     analyserRef.current.getByteFrequencyData(frequencyDataRef.current)
-    
+
     // Convert frequency data to float
     const freqFloat = new Float32Array(frequencyDataRef.current.length)
     for (let i = 0; i < freqFloat.length; i++) {
       freqFloat[i] = frequencyDataRef.current[i] / 255
     }
-    
+
     // Extract features
     const features = extractorRef.current.extractFeatures(timeDomainDataRef.current, freqFloat)
-    
+
     // Handle enrollment
     if (isEnrollingRef.current) {
       const elapsed = features.timestamp - enrollmentStartRef.current
       const progress = Math.min(elapsed / AUDIO_CONSTANTS.ENROLLMENT_DURATION, 1)
-      
+
       onEnrollmentProgressRef.current?.(progress)
-      
+
       if (features.db > -50) { // Only enroll if there's voice activity
         enrollmentDataRef.current.push(features)
       }
-      
+
       if (progress >= 1) {
         finishEnrollment()
       }
       return
     }
-    
+
     // Regular diarization
     if (diarizationRef.current && isRecordingRef.current) {
       const result = diarizationRef.current.process(features)
@@ -170,7 +170,7 @@ export function useAudioEngine() {
   // Start enrollment for a speaker
   const startEnrollment = useCallback((signature) => {
     if (!audioContextRef.current) return false
-    
+
     enrollmentDataRef.current = []
     enrollmentStartRef.current = performance.now()
     enrollmentTargetRef.current = signature
@@ -182,7 +182,7 @@ export function useAudioEngine() {
   // Finish enrollment
   const finishEnrollment = useCallback(() => {
     isEnrollingRef.current = false
-    
+
     if (enrollmentDataRef.current.length > 0 && enrollmentTargetRef.current) {
       // Average the collected features
       const count = enrollmentDataRef.current.length
@@ -194,7 +194,7 @@ export function useAudioEngine() {
         db: 0,
         zcr: 0
       }
-      
+
       for (const f of enrollmentDataRef.current) {
         avg.pitch += f.pitch
         avg.spectralCentroid += f.spectralCentroid
@@ -205,7 +205,7 @@ export function useAudioEngine() {
           avg.frequencyBins[i] += f.frequencyBins[i]
         }
       }
-      
+
       avg.pitch /= count
       avg.spectralCentroid /= count
       avg.spectralRolloff /= count
@@ -214,11 +214,11 @@ export function useAudioEngine() {
       for (let i = 0; i < 32; i++) {
         avg.frequencyBins[i] /= count
       }
-      
+
       enrollmentTargetRef.current.addEnrollment(avg)
       onEnrollmentCompleteRef.current?.(enrollmentTargetRef.current)
     }
-    
+
     enrollmentTargetRef.current = null
     onStateChangeRef.current?.('ready')
   }, [])
@@ -228,7 +228,7 @@ export function useAudioEngine() {
       if (!audioContextRef.current) return false
 
       autoDetectModeRef.current = autoDetectMode
-      diarizationRef.current = new DiarizationEngine(signatures, options, autoDetectMode)
+      diarizationRef.current = new DiarizationEngine(signatures, { ...options, autoDetectMode })
       isRecordingRef.current = true
       onStateChangeRef.current?.('recording')
       return true
@@ -249,21 +249,21 @@ export function useAudioEngine() {
   // Start audio recording (MediaRecorder)
   const startAudioRecording = useCallback(async () => {
     if (!mediaStreamRef.current) return false
-    
+
     try {
       recordedChunksRef.current = []
       mediaRecorderRef.current = new MediaRecorder(mediaStreamRef.current, {
         mimeType: 'audio/webm;codecs=opus'
       })
-      
+
       mediaRecorderRef.current.ondataavailable = (e) => {
         if (e.data.size > 0) recordedChunksRef.current.push(e.data)
       }
-      
+
       mediaRecorderRef.current.onstop = () => {
         audioBlobRef.current = new Blob(recordedChunksRef.current, { type: 'audio/webm' })
       }
-      
+
       mediaRecorderRef.current.start(100) // Collect every 100ms
       return true
     } catch (error) {
@@ -277,6 +277,7 @@ export function useAudioEngine() {
     return new Promise((resolve) => {
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         mediaRecorderRef.current.onstop = () => {
+          audioBlobRef.current = new Blob(recordedChunksRef.current, { type: 'audio/webm' })
           resolve(audioBlobRef.current)
         }
         mediaRecorderRef.current.stop()
@@ -334,32 +335,32 @@ export function useAudioEngine() {
   const cleanup = useCallback(() => {
     isRecordingRef.current = false
     isEnrollingRef.current = false
-    
+
     if (animationFrameRef.current) {
       cancelAnimationFrame(animationFrameRef.current)
       animationFrameRef.current = null
     }
-    
+
     if (processorRef.current) {
       processorRef.current.disconnect()
       processorRef.current = null
     }
-    
+
     if (analyserRef.current) {
       analyserRef.current.disconnect()
       analyserRef.current = null
     }
-    
+
     if (mediaStreamRef.current) {
       mediaStreamRef.current.getTracks().forEach(track => track.stop())
       mediaStreamRef.current = null
     }
-    
+
     if (audioContextRef.current && audioContextRef.current.state !== 'closed') {
       audioContextRef.current.close()
       audioContextRef.current = null
     }
-    
+
     if (mediaRecorderRef.current) {
           mediaRecorderRef.current = null
         }
@@ -408,7 +409,7 @@ export function useAudioEngine() {
     audioContext: audioContextRef.current,
     isRecording: isRecordingRef,
     isEnrolling: isEnrollingRef,
-    
+
     // Actions
     initializeAudio,
     startMicrophone,

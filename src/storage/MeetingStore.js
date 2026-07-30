@@ -145,6 +145,20 @@ export const updateMeetingTranscript = (id, transcript) => {
   return null
 }
 
+// Update meeting segments and transcript (used by batch transcription fallback)
+export const updateMeetingSegments = (id, segments, transcript) => {
+  const meetings = getAllMeetings()
+  const index = meetings.findIndex(m => m.id === id)
+  if (index >= 0) {
+    meetings[index].segments = segments
+    if (transcript) meetings[index].transcript = transcript
+    meetings[index].updatedAt = Date.now()
+    localStorage.setItem(MEETINGS_KEY, JSON.stringify(meetings))
+    return meetings[index]
+  }
+  return null
+}
+
 // Update meeting summary
 export const updateMeetingSummary = (id, summary) => {
   const meetings = getAllMeetings()
@@ -300,6 +314,7 @@ export const meetingStore = {
   updateMeetingName,
   updateMeetingNotes,
   updateMeetingTranscript,
+  updateMeetingSegments,
   updateMeetingSummary,
   addChatMessage,
   getChatHistory,

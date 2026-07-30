@@ -5,17 +5,35 @@ import {
   DownloadIcon, TrashIcon, MicIcon, PlayIcon, PauseIcon,
   VolumeIcon, VolumeXIcon, ChevronLeftIcon,
   CheckCircleIcon, ChevronRightIcon, FlagIcon, UserIcon, CalendarIcon,
-  PlusIcon, CheckIcon
+  PlusIcon, CheckIcon, AlertCircleIcon, TargetIcon, HelpCircleIcon,
+  TrendingIcon, TagIcon
 } from '../components/Icons'
 import { meetingStore } from '../storage/MeetingStore'
 import { generateTranscriptFromSegments } from '../storage/MeetingStore'
+import { generateSummary, askQuestion } from '../utils/summaryService'
+
+const toFiniteNumber = (value, fallback = 0) => {
+  const number = typeof value === 'number' ? value : Number(value)
+  return Number.isFinite(number) ? number : fallback
+}
+
+const getShareOfVoicePercentages = (shareOfVoice) => {
+  if (!shareOfVoice || typeof shareOfVoice !== 'object') return {}
+  if (shareOfVoice.percentages && typeof shareOfVoice.percentages === 'object') {
+    return shareOfVoice.percentages
+  }
+  return shareOfVoice
+}
+
+const formatPercentage = (value) => toFiniteNumber(value).toFixed(1)
 
 function MeetingDetail({ theme, meeting, onClose, audioEngine }) {
-  const [activeTab, setActiveTab] = useState('transcript')
+  const [activeTab, setActiveTab] = useState('summary')
   const [notes, setNotes] = useState(meeting.notes || '')
   const [editingNotes, setEditingNotes] = useState(false)
-  const [summary, setSummary] = useState(meeting.summary || '')
+  const [summaryData, setSummaryData] = useState(null)      // structured summary from backend
   const [generatingSummary, setGeneratingSummary] = useState(false)
+  const [summaryError, setSummaryError] = useState(null)
   const [chatMessages, setChatMessages] = useState(meeting.chatHistory || [])
   const [chatInput, setChatInput] = useState('')
   const [sendingChat, setSendingChat] = useState(false)
@@ -30,6 +48,7 @@ function MeetingDetail({ theme, meeting, onClose, audioEngine }) {
   const audioRef = useRef(null)
   const [meetingName, setMeetingName] = useState(meeting.name)
   const [editingName, setEditingName] = useState(false)
+  const summaryGenRef = useRef(false)  // guard against duplicate auto-gen
 
   // Initialize transcript from segments
   useEffect(() => {
@@ -43,6 +62,50 @@ function MeetingDetail({ theme, meeting, onClose, audioEngine }) {
       setTranscript(meeting.transcript)
     }
   }, [meeting])
+
+  // Auto-generate summary when meeting opens (if transcript has content and no summary yet)
+  const handleGenerateSummary = useCallback(async (force = false) => {
+    if (!transcript || !transcript.trim()) return
+    if (summaryGenRef.current && !force) return  // prevent duplicate auto-gen
+    summaryGenRef.current = true
+
+    setGeneratingSummary(true)
+    setSummaryError(null)
+    try {
+      const result = await generateSummary(transcript, {
+        meetingName: meeting.name,
+        durationMs: meeting.duration || 0,
+        numSpeakers: (meeting.speakers || []).length || 0,
+      })
+      setSummaryData(result)
+      meetingStore.updateMeetingSummary(meeting.id, JSON.stringify(result))
+    } catch (err) {
+      console.error('Failed to generate summary:', err)
+      setSummaryError(err.message || 'Failed to generate summary')
+    } finally {
+      setGeneratingSummary(false)
+    }
+  }, [transcript, meeting])
+
+  // Auto-generate on mount if we have transcript but no cached summary
+  useEffect(() => {
+    // Try to restore cached structured summary
+    if (meeting.summary) {
+      try {
+        const parsed = JSON.parse(meeting.summary)
+        if (parsed && parsed.bluf) {
+          setSummaryData(parsed)
+          return
+        }
+      } catch {
+        // Old format (markdown string) — regenerate with backend
+      }
+    }
+    // Auto-generate if we have transcript
+    if (transcript && transcript.trim() && !summaryData && !summaryGenRef.current) {
+      handleGenerateSummary(false)
+    }
+  }, [transcript, meeting, summaryData, handleGenerateSummary])
 
   // Load chat history
   useEffect(() => {
@@ -118,51 +181,7 @@ function MeetingDetail({ theme, meeting, onClose, audioEngine }) {
     setEditingNotes(false)
   }
 
-  const handleGenerateSummary = async () => {
-    if (!transcript.trim()) return
-    setGeneratingSummary(true)
-    try {
-      // In a real app, this would call an AI API
-      // For now, generate a structured summary locally
-      const segments = meeting.segments || []
-      const speakerNames = [...new Set(segments.map(s => s.speaker).filter(Boolean))]
-      const duration = meeting.duration || 0
-      const mins = Math.floor(duration / 60000)
-      
-      const generatedSummary = `
-# Meeting Summary: ${meeting.name}
-
-**Date:** ${new Date(meeting.createdAt).toLocaleDateString()}
-**Duration:** ${mins} minutes
-**Participants:** ${speakerNames.join(', ') || 'Unknown'}
-**Mode:** ${meeting.autoDetectMode ? 'Auto-detect' : 'Manual enrollment'}
-
-## Key Discussion Points
-${segments.slice(0, 5).map((seg, i) => {
-  const speaker = seg.speaker || 'Unknown'
-  const text = seg.text || ''
-  return `${i + 1}. **${speaker}:** ${text.substring(0, 200)}${text.length > 200 ? '...' : ''}`
-}).join('\n')}
-
-## Action Items
-- Review the full transcript for detailed action items
-- Follow up on decisions made during the meeting
-- Share meeting notes with relevant stakeholders
-
-## Statistics
-- Total segments: ${segments.length}
-- Speakers identified: ${speakerNames.length}
-- Share of voice: ${Object.entries(meeting.shareOfVoice || {}).map(([k, v]) => `${k}: ${v.toFixed(1)}%`).join(', ')}
-      `.trim()
-      
-      setSummary(generatedSummary)
-      meetingStore.updateMeetingSummary(meeting.id, generatedSummary)
-    } catch (err) {
-      console.error('Failed to generate summary:', err)
-    } finally {
-      setGeneratingSummary(false)
-    }
-  }
+  // ─── AI Chat: use backend /ask endpoint ──────────────────────────────────
 
   const handleSendChat = async () => {
     if (!chatInput.trim()) return
@@ -176,37 +195,18 @@ ${segments.slice(0, 5).map((seg, i) => {
     meetingStore.addChatMessage(meeting.id, userMsg)
 
     try {
-      // In a real app, this would call an LLM API with meeting context
-      // For now, generate a contextual response based on meeting data
-      const segments = meeting.segments || []
-      const fullTranscript = transcript || segments.map(s => `${s.speaker}: ${s.text}`).join('\n')
-      
-      // Simple keyword-based responses for demo
-      let response = ''
-      const lowerQuery = userMessage.toLowerCase()
-      
-      if (lowerQuery.includes('summary') || lowerQuery.includes('summarize')) {
-        response = summary || 'No summary generated yet. Click "Generate Summary" in the Summary tab.'
-      } else if (lowerQuery.includes('action') || lowerQuery.includes('todo') || lowerQuery.includes('task')) {
-        response = 'Based on the transcript, key action items would need to be extracted from the full discussion. Consider generating a summary first for better context.'
-      } else if (lowerQuery.includes('who') || lowerQuery.includes('speaker') || lowerQuery.includes('said')) {
-        const speakers = [...new Set((meeting.segments || []).map(s => s.speaker).filter(Boolean))]
-        response = `Speakers in this meeting: ${speakers.join(', ') || 'None identified'}`
-      } else if (lowerQuery.includes('duration') || lowerQuery.includes('long')) {
-        const mins = Math.floor((meeting.duration || 0) / 60000)
-        response = `The meeting lasted approximately ${mins} minutes.`
-      } else if (lowerQuery.includes('topic') || lowerQuery.includes('discuss')) {
-        response = 'The meeting covered various topics. Check the Transcript tab for the full conversation flow, or generate a Summary for key discussion points.'
-      } else {
-        response = `I understand you're asking about "${userMessage}". For detailed answers, I'd need access to an LLM API with the full meeting context. Currently, I can help with: summaries, action items, speaker info, duration, and topics discussed.`
-      }
+      const answer = await askQuestion(userMessage, transcript, summaryData)
 
-      const assistantMsg = { role: 'assistant', content: response, timestamp: Date.now() }
+      const assistantMsg = { role: 'assistant', content: answer, timestamp: Date.now() }
       setChatMessages(prev => [...prev, assistantMsg])
       meetingStore.addChatMessage(meeting.id, assistantMsg)
     } catch (err) {
       console.error('Chat error:', err)
-      const errorMsg = { role: 'assistant', content: 'Sorry, I encountered an error. Please try again.', timestamp: Date.now() }
+      const errorMsg = {
+        role: 'assistant',
+        content: `Sorry, I couldn't process that request: ${err.message || 'Unknown error'}`,
+        timestamp: Date.now(),
+      }
       setChatMessages(prev => [...prev, errorMsg])
       meetingStore.addChatMessage(meeting.id, errorMsg)
     } finally {
@@ -237,20 +237,383 @@ ${segments.slice(0, 5).map((seg, i) => {
   }
 
   const tabs = [
-    { id: 'transcript', label: 'Transcript', icon: FileTextIcon },
     { id: 'summary', label: 'AI Summary', icon: SparklesIcon },
+    { id: 'transcript', label: 'Transcript', icon: FileTextIcon },
     { id: 'chat', label: 'AI Chat', icon: MessageSquareIcon },
-    { id: 'notes', label: 'My Notes', icon: PenIcon }
-    // Action Items tab temporarily disabled
+    { id: 'notes', label: 'My Notes', icon: PenIcon },
   ]
 
   const colors = {
-    light: { bg: '#f8fafc', surface: '#fff', surfaceHover: '#f1f5f9', border: '#e2e8f0', text: '#0f172a', textSecondary: '#475569', textMuted: '#94a3b8', primary: '#3b82f6', primaryHover: '#2563eb', success: '#10b981', danger: '#ef4444' },
-    dark: { bg: '#0f172a', surface: '#1e293b', surfaceHover: '#334155', border: '#334155', text: '#f1f5f9', textSecondary: '#cbd5e1', textMuted: '#64748b', primary: '#60a5fa', primaryHover: '#3b82f6', success: '#34d399', danger: '#f87171' }
+    light: { bg: '#f8fafc', surface: '#fff', surfaceHover: '#f1f5f9', border: '#e2e8f0', text: '#0f172a', textSecondary: '#475569', textMuted: '#94a3b8', primary: '#3b82f6', primaryHover: '#2563eb', success: '#10b981', danger: '#ef4444', warning: '#f59e0b', purple: '#8b5cf6', teal: '#14b8a6' },
+    dark: { bg: '#0f172a', surface: '#1e293b', surfaceHover: '#334155', border: '#334155', text: '#f1f5f9', textSecondary: '#cbd5e1', textMuted: '#64748b', primary: '#60a5fa', primaryHover: '#3b82f6', success: '#34d399', danger: '#f87171', warning: '#fbbf24', purple: '#a78bfa', teal: '#2dd4bf' }
   }[theme]
 
+  // ─── Summary Tab Rendering ───────────────────────────────────────────────
+
+  const renderSummarySection = (title, icon, items, color, renderItem) => {
+    if (!items || items.length === 0) return null
+    return (
+      <div style={{ marginBottom: '24px' }}>
+        <div style={{
+          display: 'flex', alignItems: 'center', gap: '8px',
+          marginBottom: '12px',
+        }}>
+          <div style={{
+            width: '28px', height: '28px', borderRadius: '6px',
+            background: `${color}20`, color: color,
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            flexShrink: 0,
+          }}>
+            {icon}
+          </div>
+          <h3 style={{
+            margin: 0, fontSize: '0.95rem', fontWeight: 600,
+            color: colors.text, textTransform: 'uppercase',
+            letterSpacing: '0.03em',
+          }}>
+            {title} <span style={{ color: colors.textMuted, fontWeight: 400 }}>({items.length})</span>
+          </h3>
+        </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          {items.map((item, i) => renderItem(item, i))}
+        </div>
+      </div>
+    )
+  }
+
+  const renderSummaryTab = () => {
+    if (generatingSummary && !summaryData) {
+      return (
+        <div style={{
+          display: 'flex', flexDirection: 'column', alignItems: 'center',
+          justifyContent: 'center', height: '400px', textAlign: 'center',
+        }}>
+          <svg className="spin" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke={colors.primary} strokeWidth="2" style={{ marginBottom: '16px' }}>
+            <circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
+            <path d="M12 2a10 10 0 0 1 10 10" strokeOpacity="1" strokeLinecap="round" />
+          </svg>
+          <h3 style={{ margin: '0 0 8px', color: colors.text }}>Analyzing transcript...</h3>
+          <p style={{ color: colors.textMuted }}>
+            Extracting key points, action items, and decisions with NLP
+          </p>
+        </div>
+      )
+    }
+
+    if (summaryError && !summaryData) {
+      return (
+        <div style={{
+          display: 'flex', flexDirection: 'column', alignItems: 'center',
+          justifyContent: 'center', height: '400px', textAlign: 'center', padding: '32px',
+        }}>
+          <AlertCircleIcon size={48} style={{ color: colors.danger, marginBottom: '16px' }} />
+          <h3 style={{ margin: '0 0 8px', color: colors.text }}>Summary generation failed</h3>
+          <p style={{ color: colors.textMuted, marginBottom: '24px', maxWidth: '400px' }}>
+            {summaryError}
+          </p>
+          <button
+            className="btn primary"
+            onClick={() => handleGenerateSummary(true)}
+            disabled={generatingSummary || !transcript.trim()}
+            style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
+          >
+            <SparklesIcon size={18} /> Retry
+          </button>
+        </div>
+      )
+    }
+
+    if (!summaryData) {
+      return (
+        <div style={{
+          display: 'flex', flexDirection: 'column', alignItems: 'center',
+          justifyContent: 'center', height: '400px', textAlign: 'center', padding: '32px',
+        }}>
+          <SparklesIcon size={64} style={{ color: colors.textMuted, opacity: 0.5, marginBottom: '16px' }} />
+          <h3 style={{ margin: '0 0 8px', color: colors.text }}>No summary generated yet</h3>
+          <p style={{ color: colors.textMuted, marginBottom: '24px', maxWidth: '400px' }}>
+            Click "Generate Summary" to create an AI-powered summary with BLUF, key points, action items, and decisions.
+          </p>
+          <button
+            className="btn primary"
+            onClick={() => handleGenerateSummary(true)}
+            disabled={generatingSummary || !transcript.trim()}
+            style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
+          >
+            <SparklesIcon size={18} /> Generate Summary Now
+          </button>
+        </div>
+      )
+    }
+
+    const stats = summaryData.statistics || {}
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+        {/* ─── BLUF (Bottom Line Up Front) ─── */}
+        <div style={{
+          background: `linear-gradient(135deg, ${colors.primary}15, ${colors.purple}10)`,
+          border: `1px solid ${colors.primary}40`,
+          borderRadius: '12px', padding: '20px',
+        }}>
+          <div style={{
+            display: 'flex', alignItems: 'center', gap: '8px',
+            marginBottom: '12px',
+          }}>
+            <div style={{
+              width: '28px', height: '28px', borderRadius: '6px',
+              background: colors.primary, color: 'white',
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              fontSize: '0.7rem', fontWeight: 700, flexShrink: 0,
+            }}>
+              BLUF
+            </div>
+            <h3 style={{
+              margin: 0, fontSize: '0.95rem', fontWeight: 600,
+              color: colors.text, textTransform: 'uppercase',
+              letterSpacing: '0.03em',
+            }}>
+              Bottom Line Up Front
+            </h3>
+          </div>
+          <p style={{
+            margin: 0, fontSize: '1.0625rem', lineHeight: 1.7,
+            color: colors.text, fontWeight: 500,
+          }}>
+            {summaryData.bluf}
+          </p>
+        </div>
+
+        {/* ─── Keywords / Topics ─── */}
+        {summaryData.keywords && summaryData.keywords.length > 0 && (
+          <div style={{
+            display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center',
+          }}>
+            <span style={{
+              fontSize: '0.75rem', fontWeight: 600, color: colors.textMuted,
+              textTransform: 'uppercase', letterSpacing: '0.05em',
+            }}>
+              <TagIcon size={14} style={{ display: 'inline', verticalAlign: 'middle', marginRight: '4px' }} />
+              Topics:
+            </span>
+            {summaryData.keywords.map((kw, i) => (
+              <span key={i} style={{
+                padding: '4px 12px', borderRadius: '20px',
+                background: colors.surfaceHover, color: colors.textSecondary,
+                fontSize: '0.8125rem', fontWeight: 500,
+                border: `1px solid ${colors.border}`,
+              }}>
+                {kw}
+              </span>
+            ))}
+          </div>
+        )}
+
+        {/* ─── Key Discussion Points ─── */}
+        {renderSummarySection(
+          'Key Discussion Points', <TrendingIcon size={16} />,
+          summaryData.key_points, colors.primary,
+          (item, i) => (
+            <div key={i} style={{
+              background: colors.surface, border: `1px solid ${colors.border}`,
+              borderRadius: '8px', padding: '14px 16px',
+              display: 'flex', gap: '12px',
+            }}>
+              <span style={{
+                flexShrink: 0, width: '24px', height: '24px', borderRadius: '50%',
+                background: colors.primary, color: 'white',
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                fontSize: '0.75rem', fontWeight: 700,
+              }}>{i + 1}</span>
+              <div style={{ flex: 1 }}>
+                <p style={{ margin: 0, color: colors.text, lineHeight: 1.6, fontSize: '0.9375rem' }}>
+                  {item.text}
+                </p>
+                <div style={{
+                  display: 'flex', gap: '12px', marginTop: '6px',
+                  fontSize: '0.75rem', color: colors.textMuted,
+                }}>
+                  <span><UserIcon size={12} style={{ display: 'inline', verticalAlign: 'middle', marginRight: '3px' }} />{item.speaker}</span>
+                  {item.timestamp && <span>{item.timestamp}</span>}
+                </div>
+              </div>
+            </div>
+          )
+        )}
+
+        {/* ─── Action Items ─── */}
+        {renderSummarySection(
+          'Action Items', <TargetIcon size={16} />,
+          summaryData.action_items, colors.warning,
+          (item, i) => (
+            <div key={i} style={{
+              background: colors.surface, border: `1px solid ${colors.border}`,
+              borderLeft: `3px solid ${colors.warning}`, borderRadius: '8px',
+              padding: '14px 16px', display: 'flex', gap: '12px',
+            }}>
+              <CheckCircleIcon size={20} style={{ color: colors.warning, flexShrink: 0, marginTop: '2px' }} />
+              <div style={{ flex: 1 }}>
+                <p style={{ margin: 0, color: colors.text, lineHeight: 1.6, fontSize: '0.9375rem' }}>
+                  {item.text}
+                </p>
+                <div style={{
+                  display: 'flex', gap: '12px', marginTop: '6px',
+                  fontSize: '0.75rem', color: colors.textMuted,
+                }}>
+                  <span><UserIcon size={12} style={{ display: 'inline', verticalAlign: 'middle', marginRight: '3px' }} />{item.speaker}</span>
+                  {item.timestamp && <span>{item.timestamp}</span>}
+                  {item.confidence > 0.5 && (
+                    <span style={{ color: colors.warning, fontWeight: 600 }}>
+                      High confidence
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+          )
+        )}
+
+        {/* ─── Decisions ─── */}
+        {renderSummarySection(
+          'Decisions Made', <FlagIcon size={16} />,
+          summaryData.decisions, colors.success,
+          (item, i) => (
+            <div key={i} style={{
+              background: colors.surface, border: `1px solid ${colors.border}`,
+              borderLeft: `3px solid ${colors.success}`, borderRadius: '8px',
+              padding: '14px 16px', display: 'flex', gap: '12px',
+            }}>
+              <CheckIcon size={20} style={{ color: colors.success, flexShrink: 0, marginTop: '2px' }} />
+              <div style={{ flex: 1 }}>
+                <p style={{ margin: 0, color: colors.text, lineHeight: 1.6, fontSize: '0.9375rem' }}>
+                  {item.text}
+                </p>
+                <div style={{
+                  display: 'flex', gap: '12px', marginTop: '6px',
+                  fontSize: '0.75rem', color: colors.textMuted,
+                }}>
+                  <span><UserIcon size={12} style={{ display: 'inline', verticalAlign: 'middle', marginRight: '3px' }} />{item.speaker}</span>
+                  {item.timestamp && <span>{item.timestamp}</span>}
+                </div>
+              </div>
+            </div>
+          )
+        )}
+
+        {/* ─── Questions Raised ─── */}
+        {renderSummarySection(
+          'Questions Raised', <HelpCircleIcon size={16} />,
+          summaryData.questions, colors.purple,
+          (item, i) => (
+            <div key={i} style={{
+              background: colors.surface, border: `1px solid ${colors.border}`,
+              borderLeft: `3px solid ${colors.purple}`, borderRadius: '8px',
+              padding: '14px 16px',
+            }}>
+              <p style={{ margin: 0, color: colors.text, lineHeight: 1.6, fontSize: '0.9375rem', fontStyle: 'italic' }}>
+                "{item.text}"
+              </p>
+              <div style={{
+                display: 'flex', gap: '12px', marginTop: '6px',
+                fontSize: '0.75rem', color: colors.textMuted,
+              }}>
+                <span><UserIcon size={12} style={{ display: 'inline', verticalAlign: 'middle', marginRight: '3px' }} />{item.speaker}</span>
+                {item.timestamp && <span>{item.timestamp}</span>}
+              </div>
+            </div>
+          )
+        )}
+
+        {/* ─── Speaker Analysis ─── */}
+        {summaryData.speaker_analysis && summaryData.speaker_analysis.length > 0 && (
+          <div style={{ marginBottom: '24px' }}>
+            <div style={{
+              display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px',
+            }}>
+              <div style={{
+                width: '28px', height: '28px', borderRadius: '6px',
+                background: `${colors.teal}20`, color: colors.teal,
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                flexShrink: 0,
+              }}>
+                <UserIcon size={16} />
+              </div>
+              <h3 style={{
+                margin: 0, fontSize: '0.95rem', fontWeight: 600,
+                color: colors.text, textTransform: 'uppercase', letterSpacing: '0.03em',
+              }}>
+                Speaker Analysis
+              </h3>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              {summaryData.speaker_analysis.map((s, i) => (
+                <div key={i} style={{
+                  background: colors.surface, border: `1px solid ${colors.border}`,
+                  borderRadius: '8px', padding: '12px 16px',
+                }}>
+                  <div style={{
+                    display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                    marginBottom: '8px',
+                  }}>
+                    <span style={{ fontWeight: 600, color: colors.text, fontSize: '0.875rem' }}>
+                      {s.speaker}
+                    </span>
+                    <span style={{ fontSize: '0.75rem', color: colors.textMuted }}>
+                      {s.word_count} words · {s.sentence_count} statements
+                    </span>
+                  </div>
+                  {/* Share of voice bar */}
+                  <div style={{
+                    height: '6px', background: colors.border, borderRadius: '3px', overflow: 'hidden',
+                  }}>
+                    <div style={{
+                      height: '100%', background: colors.teal, borderRadius: '3px',
+                      width: `${s.share_of_voice}%`,
+                      transition: 'width 0.3s ease',
+                    }} />
+                  </div>
+                  <div style={{
+                    textAlign: 'right', fontSize: '0.7rem', color: colors.textMuted, marginTop: '4px',
+                  }}>
+                    {s.share_of_voice}% share of voice
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* ─── Statistics Footer ─── */}
+        <div style={{
+          display: 'flex', flexWrap: 'wrap', gap: '16px',
+          padding: '16px', background: colors.surface, borderRadius: '8px',
+          border: `1px solid ${colors.border}`,
+        }}>
+          <span style={{ fontSize: '0.8125rem', color: colors.textMuted }}>
+            <strong style={{ color: colors.text }}>{stats.total_sentences || 0}</strong> sentences
+          </span>
+          <span style={{ fontSize: '0.8125rem', color: colors.textMuted }}>
+            <strong style={{ color: colors.text }}>{stats.total_words || 0}</strong> words
+          </span>
+          {stats.duration && (
+            <span style={{ fontSize: '0.8125rem', color: colors.textMuted }}>
+              <strong style={{ color: colors.text }}>{stats.duration}</strong> duration
+            </span>
+          )}
+          <span style={{ fontSize: '0.8125rem', color: colors.textMuted }}>
+            <strong style={{ color: colors.text }}>{stats.num_speakers || 0}</strong> speakers
+          </span>
+          {stats.avg_words_per_sentence > 0 && (
+            <span style={{ fontSize: '0.8125rem', color: colors.textMuted }}>
+              <strong style={{ color: colors.text }}>{stats.avg_words_per_sentence}</strong> avg words/sentence
+            </span>
+          )}
+        </div>
+      </div>
+    )
+  }
+
   return (
-    <div 
+    <div
       className="meeting-detail-overlay"
       style={{
         position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
@@ -276,7 +639,7 @@ ${segments.slice(0, 5).map((seg, i) => {
           >
             <ChevronLeftIcon size={24} />
           </button>
-          
+
           {editingName ? (
             <input
               type="text"
@@ -293,7 +656,7 @@ ${segments.slice(0, 5).map((seg, i) => {
               }}
             />
           ) : (
-            <h1 
+            <h1
               id="meeting-detail-title"
               onDoubleClick={() => setEditingName(true)}
               style={{ margin: 0, fontSize: '1.125rem', fontWeight: 600, color: colors.text, cursor: 'pointer' }}
@@ -301,7 +664,7 @@ ${segments.slice(0, 5).map((seg, i) => {
               {meetingName}
             </h1>
           )}
-          
+
           <span style={{
             padding: '4px 10px', borderRadius: '20px', fontSize: '0.7rem',
             fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em',
@@ -422,6 +785,34 @@ ${segments.slice(0, 5).map((seg, i) => {
           </div>
         )}
 
+        {/* Summary Tab */}
+        {activeTab === 'summary' && (
+          <div style={{ flex: 1, padding: '24px', overflow: 'auto' }}>
+            <div style={{ maxWidth: '900px', margin: '0 auto' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
+                <h2 style={{ margin: 0, color: colors.text }}>AI Summary</h2>
+                <button
+                  className={generatingSummary ? 'btn primary' : 'btn secondary'}
+                  onClick={() => handleGenerateSummary(true)}
+                  disabled={generatingSummary || !transcript.trim()}
+                  style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
+                >
+                  {generatingSummary ? (
+                    <svg className="spin" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                      <circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
+                      <path d="M12 2a10 10 0 0 1 10 10" strokeOpacity="1" strokeLinecap="round" />
+                    </svg>
+                  ) : (
+                    <SparklesIcon size={16} />
+                  )}
+                  {generatingSummary ? 'Generating...' : summaryData ? 'Regenerate' : 'Generate Summary'}
+                </button>
+              </div>
+              {renderSummaryTab()}
+            </div>
+          </div>
+        )}
+
         {/* Transcript Tab */}
         {activeTab === 'transcript' && (
           <div style={{ flex: 1, padding: '24px', overflow: 'auto' }}>
@@ -479,67 +870,6 @@ ${segments.slice(0, 5).map((seg, i) => {
           </div>
         )}
 
-        {/* Summary Tab */}
-        {activeTab === 'summary' && (
-          <div style={{ flex: 1, padding: '24px', overflow: 'auto' }}>
-            <div style={{ maxWidth: '900px', margin: '0 auto' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-                <h2 style={{ margin: 0, color: colors.text }}>AI Summary</h2>
-                <button
-                  className={generatingSummary ? 'btn primary' : 'btn secondary'}
-                  onClick={handleGenerateSummary}
-                  disabled={generatingSummary || !transcript.trim()}
-                  style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
-                >
-                  {generatingSummary ? (
-                    <svg className="spin" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                      <circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
-                      <path d="M12 2a10 10 0 0 1 10 10" strokeOpacity="1" strokeLinecap="round" />
-                    </svg>
-                  ) : (
-                    <SparklesIcon size={16} />
-                  )}
-                  {generatingSummary ? 'Generating...' : summary ? 'Regenerate' : 'Generate Summary'}
-                </button>
-              </div>
-
-              <div style={{
-                background: colors.surface, border: `1px solid ${colors.border}`,
-                borderRadius: '8px', minHeight: '400px'
-              }}>
-                {summary ? (
-                  <div style={{ padding: '24px', lineHeight: 1.7, color: colors.text }}>
-                    {summary.split('\n').map((line, i) => (
-                      <div key={i} style={{ marginBottom: line.startsWith('#') ? '16px' : '8px' }}>
-                        {line.startsWith('## ') && <h3 style={{ margin: '16px 0 8px', color: colors.text }}>{line.replace('## ', '')}</h3>}
-                        {line.startsWith('# ') && <h2 style={{ margin: '8px 0', color: colors.text }}>{line.replace('# ', '')}</h2>}
-                        {line.startsWith('- ') && <div style={{ marginLeft: '16px', paddingLeft: '12px', borderLeft: `2px solid ${colors.primary}` }}>{line}</div>}
-                        {!line.startsWith('#') && !line.startsWith('-') && line.trim() && <p style={{ margin: '8px 0' }}>{line}</p>}
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '400px', textAlign: 'center', padding: '32px' }}>
-                    <SparklesIcon size={64} style={{ color: colors.textMuted, opacity: 0.5, marginBottom: '16px' }} />
-                    <h3 style={{ margin: '0 0 8px', color: colors.text }}>No summary generated yet</h3>
-                    <p style={{ color: colors.textMuted, marginBottom: '24px', maxWidth: '400px' }}>
-                      Click "Generate Summary" to create an AI-powered summary of this meeting based on the transcript.
-                    </p>
-                    <button
-                      className="btn primary"
-                      onClick={handleGenerateSummary}
-                      disabled={generatingSummary || !transcript.trim()}
-                      style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
-                    >
-                      <SparklesIcon size={18} /> Generate Summary Now
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
         {/* Chat Tab */}
         {activeTab === 'chat' && (
           <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
@@ -548,9 +878,9 @@ ${segments.slice(0, 5).map((seg, i) => {
                 {chatMessages.length === 0 ? (
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '300px', textAlign: 'center', color: colors.textMuted }}>
                     <MessageSquareIcon size={48} style={{ opacity: 0.5, marginBottom: '16px' }} />
-                    <h3 style={{ margin: '0 0 8px', color: colors.text }}>Start a conversation</h3>
+                    <h3 style={{ margin: '0 0 8px', color: colors.text }}>Ask about this meeting</h3>
                     <p style={{ margin: 0, maxWidth: '400px' }}>
-                      Ask questions about this meeting. Try: "What were the key decisions?", "Who spoke the most?", "Summarize action items", or "What did [speaker] say about [topic]?"
+                      Ask questions like: "What were the key decisions?", "What are the action items?", "Who spoke the most?", or "Summarize the discussion"
                     </p>
                   </div>
                 ) : (
@@ -574,7 +904,7 @@ ${segments.slice(0, 5).map((seg, i) => {
                         border: msg.role === 'assistant' ? `1px solid ${colors.border}` : 'none',
                         maxWidth: '100%'
                       }}>
-                        <div style={{ 
+                        <div style={{
                           color: msg.role === 'user' ? 'white' : colors.text,
                           lineHeight: 1.6, whiteSpace: 'pre-wrap'
                         }}>

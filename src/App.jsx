@@ -22,12 +22,13 @@ import SpeakerMappingModal from './components/SpeakerMappingModal'
 import MeetingHistory from './components/MeetingHistory'
 import MeetingDetail from './components/MeetingDetail'
 import { meetingStore, generateTranscriptFromSegments } from './storage/MeetingStore'
+import { mapTranscriptToSegments, transcriptionResultToSegments, toSpeakerId } from './transcriptPipeline'
 import './App.css'
 
 function App() {
   // UI State (triggers re-renders)
   const [theme, setTheme] = useState('dark')
-  
+
   // Apply theme to document.documentElement for CSS variable inheritance
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
@@ -60,7 +61,7 @@ function App() {
   const [editingSegmentId, setEditingSegmentId] = useState(null)
   const [editingText, setEditingText] = useState('')
   const [micPermissionGranted, setMicPermissionGranted] = useState(false)
-  const [showMicPermission, setShowMicPermission] = useState(true)
+  const [showMicPermission, setShowMicPermission] = useState(false)
   const [showAudioUpload, setShowAudioUpload] = useState(false)
   const [isProcessingFile, setIsProcessingFile] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(true)
@@ -77,31 +78,80 @@ function App() {
   // Meeting History State
   const [selectedMeeting, setSelectedMeeting] = useState(null)
 
+  // Ref to accumulate Whisper transcript chunks during recording
+  const whisperTranscriptRef = useRef([])
+  const seenTranscriptChunkKeysRef = useRef(new Set())
+
+  // Live per-speaker transcript boxes while recording
+  const [liveTranscriptBoxes, setLiveTranscriptBoxes] = useState([])
+  const liveTranscriptBoxesRef = useRef([])
+
+  const pushLiveTranscriptBox = useCallback((text, isFinal, start, end, speaker) => {
+    const cleanText = (text || '').trim()
+    if (!cleanText) return
+
+    const currentSpeaker = segmentRef.current?.speaker
+    const activeSpeaker = (
+      currentSpeaker && currentSpeaker !== 'Silence' && currentSpeaker !== 'Unknown Speaker'
+        ? currentSpeaker
+        : speaker && speaker !== 'Unknown'
+          ? speaker
+          : 'Speaker 1'
+    )
+
+    const boxes = [...liveTranscriptBoxesRef.current]
+    const lastBox = boxes[boxes.length - 1]
+    const isSameSpeaker = lastBox && lastBox.speaker === activeSpeaker
+
+    if (isSameSpeaker) {
+      // Replace the previous partial from the same speaker, otherwise append final text.
+      const previousStable = lastBox.stableText || ''
+      lastBox.text = isFinal
+        ? `${previousStable} ${cleanText}`.trim()
+        : `${previousStable} ${cleanText}`.trim()
+      lastBox.stableText = isFinal ? lastBox.text : previousStable
+      lastBox.isFinal = isFinal
+      lastBox.end = end
+    } else {
+      boxes.push({
+        id: `live-${Date.now()}-${boxes.length}`,
+        speaker: activeSpeaker,
+        text: cleanText,
+        stableText: isFinal ? cleanText : '',
+        isFinal,
+        start,
+        end,
+      })
+    }
+
+    liveTranscriptBoxesRef.current = boxes
+    setLiveTranscriptBoxes(boxes)
+  }, [])
+
   // Whisper Transcription
   const whisper = useWhisperTranscription({
     streaming: true,
     callbacks: {
       onStreamStart: () => {
         console.log('Whisper streaming started')
+        whisperTranscriptRef.current = []
+        seenTranscriptChunkKeysRef.current = new Set()
+        liveTranscriptBoxesRef.current = []
+        setLiveTranscriptBoxes([])
       },
       onStreamEnd: () => {
         console.log('Whisper streaming ended')
       },
-      onPartialResult: (text, isFinal, start, end) => {
-        if (isFinal) {
-          // Update segments with final transcribed text
-          setSegments(prev => {
-            // Find segment that matches this time range and update its text
-            const updated = prev.map(s => {
-              // Match by time proximity (within 0.5s)
-              if (Math.abs(s.startTime - start) < 0.5 && Math.abs(s.endTime - end) < 0.5) {
-                return { ...s, text, whisperConfidence: 1.0 }
-              }
-              return s
-            })
-            return updated
-          })
+      onTranscript: (text, isFinal, start, end, speaker) => {
+        if (!text || !text.trim()) return
+        const cleanText = text.trim()
+        const chunkKey = `${start ?? ''}:${end ?? ''}:${cleanText}`
+        if (!seenTranscriptChunkKeysRef.current.has(chunkKey)) {
+          seenTranscriptChunkKeysRef.current.add(chunkKey)
+          // Streaming chunks from the backend are usable transcript text even when marked partial.
+          whisperTranscriptRef.current.push({ text: cleanText, start, end, speaker: speaker || 'Speaker 1' })
         }
+        pushLiveTranscriptBox(cleanText, isFinal, start, end, speaker || 'Speaker 1')
       },
     },
   })
@@ -112,6 +162,7 @@ function App() {
   const animationFrameRef = useRef(null)
   const lastShareUpdateRef = useRef(0)
   const playbackAnimationRef = useRef(null)
+  const recordingStartTimeRef = useRef(0)
 
   // Audio Engine
   const audioEngine = useAudioEngine()
@@ -181,11 +232,11 @@ function App() {
         setMicPermissionGranted(false)
         return
       }
-      
+
       try {
         const permission = await navigator.permissions.query({ name: 'microphone' })
         setMicPermissionGranted(permission.state === 'granted')
-        
+
         permission.onchange = () => {
           setMicPermissionGranted(permission.state === 'granted')
         }
@@ -194,27 +245,14 @@ function App() {
         setMicPermissionGranted(false)
       }
     }
-    
+
     checkMicPermission()
   }, [])
 
-  // Auto-prompt microphone on first load for auto-detect mode
-  useEffect(() => {
-    if (autoDetectMode && !micPermissionGranted && !showMicPermission) {
-      // Trigger the permission prompt by attempting to access microphone
-      const promptMic = async () => {
-        try {
-          const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-          stream.getTracks().forEach(t => t.stop())
-          setMicPermissionGranted(true)
-        } catch (e) {
-          // User denied or error - show the permission overlay
-          setShowMicPermission(true)
-        }
-      }
-      promptMic()
-    }
-  }, [autoDetectMode, micPermissionGranted, showMicPermission])
+  // Do NOT auto-prompt microphone on first load.
+  // User chooses: connect microphone, or upload a past recording.
+  // The mic permission overlay is shown only when the user explicitly
+  // clicks "Start Meeting" or "Enroll Speaker" without having granted mic yet.
 
   // Load saved speakers from localStorage
   useEffect(() => {
@@ -246,19 +284,19 @@ function App() {
       if (vizData) {
         // This will be consumed by the canvas component via ref
       }
-      
+
       // Throttle share of voice updates
       const now = Date.now()
       if (now - lastShareUpdateRef.current > 1000) {
         setShareOfVoice(audioEngine.getShareOfVoice())
         lastShareUpdateRef.current = now
       }
-      
+
       animationFrameRef.current = requestAnimationFrame(animate)
     }
-    
+
     animationFrameRef.current = requestAnimationFrame(animate)
-    
+
     return () => {
       if (animationFrameRef.current) {
         cancelAnimationFrame(animationFrameRef.current)
@@ -269,16 +307,16 @@ function App() {
   // Handlers
   const handleAddSpeaker = useCallback(() => {
     if (!newSpeakerName.trim()) return
-    
+
     const speakerColors = VISUAL_CONSTANTS.COLORS[theme].speakers
     const color = speakerColors[speakers.length % speakerColors.length]
-    
+
     const signature = new VoiceSignature(
       newSpeakerName.trim(),
       newSpeakerRole.trim(),
       color
     )
-    
+
     setSpeakers(prev => [...prev, signature])
     setNewSpeakerName('')
     setNewSpeakerRole('')
@@ -286,11 +324,11 @@ function App() {
 
   const handleEnrollSpeaker = useCallback((speaker) => {
     if (!micPermissionGranted) {
-      setShowAudioUpload(true)
-      setError('Microphone not available. Please upload a recording or allow microphone access.')
+      // Show the mic permission overlay with the upload alternative
+      setShowMicPermission(true)
       return
     }
-    
+
     // Start microphone first (sets up audio context, analyser, and media stream)
     audioEngine.startMicrophone().then(micStarted => {
       if (micStarted) {
@@ -304,8 +342,8 @@ function App() {
 
   const handleStartRecording = useCallback(async () => {
       if (!micPermissionGranted) {
-        setShowAudioUpload(true)
-        setError('Microphone not available. Please upload a recording or allow microphone access.')
+        // Show the mic permission overlay with the upload alternative
+        setShowMicPermission(true)
         return
       }
 
@@ -330,9 +368,12 @@ function App() {
         return
       }
 
+      recordingStartTimeRef.current = performance.now()
       await audioEngine.startAudioRecording()
       audioEngine.startRecording(speakers, calibration, autoDetectMode)
       setSegments([])
+      liveTranscriptBoxesRef.current = []
+      setLiveTranscriptBoxes([])
 
       // Start streaming transcription
       if (whisper.startStreaming) {
@@ -343,50 +384,100 @@ function App() {
   const handleStopRecording = useCallback(async () => {
     const finalSegments = audioEngine.stopRecording()
     const audioBlob = await audioEngine.stopAudioRecording()
-    
+
     // Stop the microphone to actually stop recording
     audioEngine.stopMicrophone?.()
-    
+
+    // Finalize streaming before building the meeting transcript.
+    if (whisper.stopStreaming) {
+      await whisper.stopStreaming()
+    }
+
     let audioUrl = null
     if (audioBlob) {
       audioUrl = audioEngine.createAudioUrl()
       setPlaybackAudioUrl(audioUrl)
-      setPlaybackSegments(finalSegments)
     }
-    
-    setSegments(finalSegments)
-    
-    // Save meeting to history
-    if (finalSegments.length > 0 || audioBlob) {
-      const transcript = generateTranscriptFromSegments(finalSegments, speakers)
-      const duration = finalSegments.length > 0 
-        ? finalSegments[finalSegments.length - 1].endTime - finalSegments[0].startTime 
+
+    let transcriptSegments = whisperTranscriptRef.current
+    let segmentsForMeeting = mapTranscriptToSegments(finalSegments, transcriptSegments, recordingStartTimeRef.current)
+
+    // Always run batch transcription before saving. Streaming is useful for live display,
+    // but the saved MeetingDetail summary must be based on the complete captured transcript.
+    if (audioBlob && whisper.transcribe) {
+      try {
+        const result = await whisper.transcribe(audioBlob)
+        const batchSegments = result?.segments || []
+        if (batchSegments.length > 0) {
+          if (segmentsForMeeting.length > 0) {
+            segmentsForMeeting = mapTranscriptToSegments(segmentsForMeeting, batchSegments, recordingStartTimeRef.current)
+            const matchedText = segmentsForMeeting.some(segment => segment.text && segment.text.trim())
+            if (!matchedText) {
+              segmentsForMeeting = transcriptionResultToSegments(batchSegments)
+            }
+          } else {
+            segmentsForMeeting = transcriptionResultToSegments(batchSegments)
+          }
+        }
+      } catch (err) {
+        console.error('Batch transcription failed:', err)
+        setError(`Transcription failed: ${err.message}`)
+      }
+    }
+
+    setSegments(segmentsForMeeting)
+    setPlaybackSegments(segmentsForMeeting)
+
+    // Save meeting only after the transcript is available, so MeetingDetail can auto-generate the AI summary.
+    if (segmentsForMeeting.length > 0 || audioBlob) {
+      const meetingSpeakers = speakers.map(s => ({ id: s.id, name: s.name, role: s.role, color: s.color, enrollments: s.enrollments }))
+      const transcript = generateTranscriptFromSegments(segmentsForMeeting, meetingSpeakers)
+      const recordingStart = recordingStartTimeRef.current || 0
+      const shouldNormalizeSegments = segmentsForMeeting.some(seg => (seg.startTime || 0) >= recordingStart && recordingStart > 0)
+      const normalizedSegments = segmentsForMeeting.map(seg => {
+        const startOffset = shouldNormalizeSegments ? Math.max(0, (seg.startTime || 0) - recordingStart) : (seg.startTime || 0)
+        const endOffset = shouldNormalizeSegments ? Math.max(startOffset, (seg.endTime || 0) - recordingStart) : (seg.endTime || 0)
+        return {
+          ...seg,
+          startTime: startOffset,
+          endTime: endOffset,
+          startTimestamp: Date.now() + startOffset,
+          endTimestamp: Date.now() + endOffset,
+        }
+      })
+      const normalizedTranscript = generateTranscriptFromSegments(normalizedSegments, meetingSpeakers)
+      const duration = normalizedSegments.length > 0
+        ? normalizedSegments[normalizedSegments.length - 1].endTime - normalizedSegments[0].startTime
         : 0
-      
-      const meetingData = {
+
+      if (!normalizedTranscript.trim()) {
+        setError('Transcript was empty. Please check that the backend is connected and the microphone captured speech, then try again.')
+        return
+      }
+
+      const savedMeeting = meetingStore.saveMeeting({
         name: `Meeting ${new Date().toLocaleString()}`,
         createdAt: Date.now(),
         duration,
-        segments: finalSegments,
-        speakers: speakers.map(s => ({ id: s.id, name: s.name, role: s.role, color: s.color, enrollments: s.enrollments })),
+        segments: normalizedSegments,
+        speakers: meetingSpeakers,
         audioBlob,
         audioUrl,
-        transcript,
+        transcript: normalizedTranscript,
         summary: '',
         notes: '',
         tags: [],
         shareOfVoice: audioEngine.getShareOfVoice(),
         calibration,
-        autoDetectMode
-      }
-      
-      const savedMeeting = meetingStore.saveMeeting(meetingData)
-      console.log('Meeting saved:', savedMeeting.id)
-      
-      // Navigate to the meeting detail dashboard
+        autoDetectMode,
+      })
+
+      setSegments(normalizedSegments)
+      setPlaybackSegments(normalizedSegments)
+      console.log('Meeting saved with transcript:', savedMeeting.id, 'transcript chars:', normalizedTranscript.length)
       setSelectedMeeting(savedMeeting)
     }
-    
+
     // If auto-detect mode was used, get detected speakers and show mapping modal
     if (autoDetectMode) {
       const autoSpeakers = audioEngine.getAutoSpeakers?.() || []
@@ -394,19 +485,6 @@ function App() {
         setPendingAutoSpeakers(autoSpeakers)
         setShowSpeakerMapping(true)
       }
-    }
-
-    // Stop streaming transcription
-    if (whisper.stopStreaming) {
-      whisper.stopStreaming()
-    }
-
-    // Also run batch transcription as fallback/cleanup for full recording
-    if (audioBlob && whisper.transcribe) {
-      whisper.transcribe(audioBlob).catch(err => {
-        console.error('Batch transcription failed:', err)
-        setError(`Transcription failed: ${err.message}`)
-      })
     }
   }, [audioEngine, autoDetectMode, speakers, calibration, whisper])
 
@@ -439,7 +517,7 @@ function App() {
         confidence: s.confidence
       }))
     }
-    
+
     const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
@@ -456,7 +534,7 @@ function App() {
       alert('No audio recording available to export')
       return
     }
-    
+
     const url = URL.createObjectURL(audioBlob)
     const a = document.createElement('a')
     a.href = url
@@ -478,7 +556,7 @@ function App() {
   }, [])
 
   const handleSegmentSave = useCallback((segmentId) => {
-    setSegments(prev => prev.map(s => 
+    setSegments(prev => prev.map(s =>
       s.id === segmentId ? { ...s, text: editingText } : s
     ))
     setEditingSegmentId(null)
@@ -496,7 +574,7 @@ function App() {
 
   const handlePlaybackTimeUpdate = useCallback((currentTime) => {
     // Find active segment
-    const activeSegment = playbackSegments.find(s => 
+    const activeSegment = playbackSegments.find(s =>
       currentTime * 1000 >= s.startTime && currentTime * 1000 <= s.endTime
     )
     setPlaybackHighlight(activeSegment?.id || null)
@@ -510,135 +588,102 @@ function App() {
     setError(null)
   }, [])
 
-  // Audio file processing
+  // Audio file processing — transcribe file, create segments with Speaker labels, go to MeetingDetail
   const handleAudioFileLoad = useCallback(async (file) => {
     setIsProcessingFile(true)
     setShowAudioUpload(false)
-    
+
     try {
-      // Create audio context for processing
       const AudioContext = window.AudioContext || window.webkitAudioContext
       const audioContext = new AudioContext({ sampleRate: 48000 })
-      
-      // Decode audio file
       const arrayBuffer = await file.arrayBuffer()
       const audioBuffer = await audioContext.decodeAudioData(arrayBuffer)
-      
-      // Initialize audio engine if needed
-      await audioEngine.initializeAudio()
-      
-      // Create offline processing
-      const offlineContext = new OfflineAudioContext(
-        1,
-        audioBuffer.duration * audioContext.sampleRate,
-        audioContext.sampleRate
-      )
-      
-      const source = offlineContext.createBufferSource()
-      source.buffer = audioBuffer
-      source.connect(offlineContext.destination)
-      source.start(0)
-      
-      // Render audio to get the processed buffer
-      const renderedBuffer = await offlineContext.startRendering()
-      
-      // Process the audio buffer through diarization
-      if (speakers.some(s => s.enrollments.length > 0)) {
-        audioEngine.startRecording(speakers, calibration)
-        
-        // Process in chunks
-        const channelData = renderedBuffer.getChannelData(0)
-        const chunkSize = 4096
-        let position = 0
-        const segments = []
-        
-        while (position < channelData.length) {
-          const chunk = channelData.slice(position, position + chunkSize)
-          if (chunk.length < chunkSize) break
-          
-          // Create mock features from chunk
-          const features = {
-            timestamp: position / audioContext.sampleRate * 1000,
-            pitch: 0,
-            spectralCentroid: 0,
-            spectralRolloff: 0,
-            frequencyBins: new Float32Array(32),
-            db: -30,
-            zcr: 0,
-            pitchConfidence: 0
-          }
-          
-          // Simple energy calculation
-          let sum = 0
-          for (let i = 0; i < chunk.length; i++) {
-            sum += chunk[i] * chunk[i]
-          }
-          features.db = 10 * Math.log10(sum / chunk.length + 1e-10)
-          
-          if (features.db > -50) {
-            const result = audioEngine.diarizationRef.current?.process(features)
-            if (result?.isNew) {
-              segments.push(result.segment)
+      const wavBlob = audioBufferToWav(audioBuffer)
+      const url = URL.createObjectURL(wavBlob)
+      const duration = audioBuffer.duration * 1000
+      await audioContext.close()
+
+      let transcribedSegments = []
+      if (whisper.transcribe) {
+        const result = await whisper.transcribe(wavBlob)
+        console.log('[Upload] Whisper transcription done:', result?.segments?.length || 0, 'segments')
+
+        if (result?.segments?.length > 0) {
+          transcribedSegments = result.segments.map((seg, idx) => {
+            const speaker = seg.speaker || 'Speaker 1'
+            return {
+              id: `upload-seg-${idx}`,
+              speaker,
+              speakerId: toSpeakerId(speaker),
+              text: seg.text || '',
+              startTime: (seg.start || 0) * 1000,
+              endTime: (seg.end || 0) * 1000,
+              startTimestamp: Date.now() + (seg.start || 0) * 1000,
+              endTimestamp: Date.now() + (seg.end || 0) * 1000,
+              whisperConfidence: 1.0,
             }
-          }
-          
-          position += chunkSize
+          })
         }
-        
-        const finalSegments = audioEngine.stopRecording()
-        
-        // Create audio blob for playback
-                const wavBlob = audioBufferToWav(renderedBuffer)
-                const url = URL.createObjectURL(wavBlob)
-                setPlaybackAudioUrl(url)
-                setPlaybackSegments(finalSegments)
-                setSegments(finalSegments)
+      }
 
-                // Save meeting to history
-                if (finalSegments.length > 0) {
-                  const transcript = generateTranscriptFromSegments(finalSegments, speakers)
-                  const duration = finalSegments.length > 0
-                    ? finalSegments[finalSegments.length - 1].endTime - finalSegments[0].startTime
-                    : 0
+      if (transcribedSegments.length === 0) {
+        transcribedSegments = [{
+          id: `upload-seg-${Date.now()}`,
+          speaker: 'Speaker 1',
+          speakerId: 'speaker-1',
+          text: '',
+          startTime: 0,
+          endTime: duration,
+          startTimestamp: Date.now(),
+          endTimestamp: Date.now() + duration,
+          whisperConfidence: 0,
+        }]
+      }
 
-                  const meetingData = {
-                    name: `Uploaded: ${file.name}`,
-                    createdAt: Date.now(),
-                    duration,
-                    segments: finalSegments,
-                    speakers: speakers.map(s => ({ id: s.id, name: s.name, role: s.role, color: s.color, enrollments: s.enrollments })),
-                    audioBlob: wavBlob,
-                    audioUrl: url,
-                    transcript,
-                    summary: '',
-                    notes: '',
-                    tags: [],
-                    shareOfVoice: audioEngine.getShareOfVoice(),
-                    calibration,
-                    autoDetectMode: false
-                  }
+      const uniqueSpeakers = [...new Set(transcribedSegments.map(s => s.speaker))]
+      const speakerColors = VISUAL_CONSTANTS.COLORS[theme].speakers
+      const meetingSpeakers = uniqueSpeakers.map((label, idx) => ({
+        id: toSpeakerId(label),
+        name: label,
+        role: '',
+        color: speakerColors[idx % speakerColors.length],
+        enrollments: [],
+      }))
 
-                  const savedMeeting = meetingStore.saveMeeting(meetingData)
-                  console.log('Meeting saved from upload:', savedMeeting.id)
-                }
+      const transcript = generateTranscriptFromSegments(transcribedSegments, meetingSpeakers)
+      if (!transcript.trim()) {
+        throw new Error('No transcript text was returned for this audio file.')
+      }
 
-                // Transcribe the uploaded audio with Whisper
-                if (wavBlob && whisper.transcribe) {
-                  whisper.transcribe(wavBlob).catch(err => {
-                    console.error('Transcription failed:', err)
-                    setError(`Transcription failed: ${err.message}`)
-                  })
-                }
-              }
+      const savedMeeting = meetingStore.saveMeeting({
+        name: `Uploaded: ${file.name}`,
+        createdAt: Date.now(),
+        duration,
+        segments: transcribedSegments,
+        speakers: meetingSpeakers,
+        audioBlob: wavBlob,
+        audioUrl: url,
+        transcript,
+        summary: '',
+        notes: '',
+        tags: [],
+        shareOfVoice: {},
+        calibration,
+        autoDetectMode: false,
+      })
 
-              await audioContext.close()
-            } catch (err) {
-              console.error('Audio file processing failed:', err)
-              setError('Failed to process audio file: ' + err.message)
-            } finally {
-              setIsProcessingFile(false)
-            }
-          }, [speakers, calibration, audioEngine, whisper])
+      setPlaybackAudioUrl(url)
+      setPlaybackSegments(transcribedSegments)
+      setSegments(transcribedSegments)
+      setSelectedMeeting(savedMeeting)
+      console.log('Meeting saved from upload with transcript:', savedMeeting.id, 'transcript chars:', transcript.length)
+    } catch (err) {
+      console.error('Audio file processing failed:', err)
+      setError('Failed to process audio file: ' + err.message)
+    } finally {
+      setIsProcessingFile(false)
+    }
+  }, [calibration, theme, whisper])
 
   // Helper: Convert AudioBuffer to WAV blob
   const audioBufferToWav = (buffer) => {
@@ -649,7 +694,7 @@ function App() {
     const view = new DataView(arrayBuffer)
     const channels = []
     let offset = 0
-    
+
     // Write WAV header
     writeString(view, offset, 'RIFF'); offset += 4
     view.setUint32(offset, length - 8, true); offset += 4
@@ -664,12 +709,12 @@ function App() {
     view.setUint16(offset, 16, true); offset += 2
     writeString(view, offset, 'data'); offset += 4
     view.setUint32(offset, buffer.length * numChannels * 2, true); offset += 4
-    
+
     // Write audio data
     for (let i = 0; i < numChannels; i++) {
       channels.push(buffer.getChannelData(i))
     }
-    
+
     for (let i = 0; i < buffer.length; i++) {
       for (let ch = 0; ch < numChannels; ch++) {
         const sample = Math.max(-1, Math.min(1, channels[ch][i]))
@@ -677,7 +722,7 @@ function App() {
         offset += 2
       }
     }
-    
+
     return new Blob([arrayBuffer], { type: 'audio/wav' })
   }
 
@@ -686,27 +731,6 @@ function App() {
       view.setUint8(offset + i, string.charCodeAt(i))
     }
   }
-
-  // Generate placeholder transcript for demo
-  useEffect(() => {
-    if (segments.length > 0 && !segments.some(s => s.text)) {
-      const placeholderTexts = [
-        'Let\'s review the quarterly metrics and discuss the roadmap.',
-        'The API latency has improved significantly since last sprint.',
-        'We need to allocate more resources to the mobile team.',
-        'Customer feedback suggests we should prioritize the dark mode feature.',
-        'The deployment pipeline is now fully automated.',
-        'I\'ll follow up with the design team on the new mockups.',
-        'Q3 targets look achievable if we maintain current velocity.',
-        'Let\'s schedule a sync with the security team next week.'
-      ]
-      
-      setSegments(prev => prev.map((s, i) => ({
-        ...s,
-        text: s.text || placeholderTexts[i % placeholderTexts.length]
-      })))
-    }
-  }, [segments])
 
   return (
     <div className={`app ${theme}`}>
@@ -719,7 +743,7 @@ function App() {
       {error && (
         <ErrorOverlay message={error} onClose={handleCloseError} theme={theme} />
       )}
-      
+
       {showMicPermission && !micPermissionGranted && (
         <MicrophonePermission
           theme={theme}
@@ -731,7 +755,7 @@ function App() {
           isRequesting={recordingState === 'enrolling' || recordingState === 'recording'}
         />
       )}
-      
+
       {showAudioUpload && (
         <AudioFileUpload
           theme={theme}
@@ -766,8 +790,9 @@ function App() {
               onOpenPlayback={handleOpenPlayback}
               onExportLogs={handleExport}
               backendConnected={backendConnected}
+              onUploadRecording={() => setShowAudioUpload(true)}
             />
-      
+
       <div className="main-layout">
         <Sidebar
                 theme={theme}
@@ -810,7 +835,7 @@ function App() {
                   }
                 } : undefined}
               />
-        
+
         <main className="main-content">
           <VisualizerCanvas
             theme={theme}
@@ -821,7 +846,7 @@ function App() {
             speakers={speakers}
             audioEngine={audioEngine}
           />
-          
+
           <TranscriptFeed
             theme={theme}
             segments={segments}
@@ -833,10 +858,12 @@ function App() {
             onSegmentEdit={handleSegmentEdit}
             onSegmentSave={handleSegmentSave}
             onSegmentCancel={handleSegmentCancel}
+            liveTranscriptBoxes={liveTranscriptBoxes}
+            isStreaming={recordingState === 'recording' || whisper.status === 'streaming'}
           />
         </main>
       </div>
-      
+
       <Controls
         theme={theme}
         isMuted={isMuted}
@@ -845,7 +872,7 @@ function App() {
         onExportAudio={handleExportAudio}
         recordingState={recordingState}
       />
-      
+
       {showCalibration && (
         <CalibrationPanel
           theme={theme}
@@ -854,7 +881,7 @@ function App() {
           onClose={() => setShowCalibration(false)}
         />
       )}
-      
+
       {showExport && (
         <ExportModal
           theme={theme}
@@ -862,7 +889,7 @@ function App() {
           onExport={handleExport}
         />
       )}
-      
+
       {showPlayback && (
         <PlaybackModal
           theme={theme}
@@ -877,7 +904,7 @@ function App() {
           }}
         />
       )}
-      
+
       <ThemeToggle theme={theme} onToggle={handleThemeToggle} />
       {showSpeakerMapping && pendingAutoSpeakers.length > 0 && (
         <SpeakerMappingModal
@@ -897,7 +924,7 @@ function App() {
           }}
         />
       )}
-      
+
       {selectedMeeting && (
         <MeetingDetail
           theme={theme}

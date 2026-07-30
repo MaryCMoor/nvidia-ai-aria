@@ -6,7 +6,7 @@ function AudioFileUpload({
   onFileLoad, 
   onClose, 
   isProcessing,
-  supportedFormats = ['audio/wav', 'audio/mp3', 'audio/mpeg', 'audio/webm', 'audio/ogg', 'audio/m4a', 'audio/flac']
+  supportedFormats = ['audio/wav', 'audio/mp3', 'audio/mpeg', 'audio/webm', 'audio/ogg', 'audio/m4a', 'audio/flac', 'audio/x-m4a', 'audio/aac', 'video/mp4', 'video/webm', 'video/ogg', 'video/quicktime']
 }) {
   const fileInputRef = useRef(null)
   const [dragActive, setDragActive] = useState(false)
@@ -23,7 +23,7 @@ function AudioFileUpload({
     )
     
     if (!isValidType) {
-      setError(`Unsupported format. Please use: WAV, MP3, WebM, OGG, M4A, or FLAC`)
+      setError(`Unsupported format. Please use: WAV, MP3, MP4, WebM, OGG, M4A, AAC, or FLAC`)
       return false
     }
     
@@ -146,10 +146,10 @@ function AudioFileUpload({
             
             <FileIcon size={48} style={{ marginBottom: '16px', opacity: 0.6 }} />
             <p className="dropzone-text">
-              <strong>Drag & drop</strong> or <strong>click to select</strong> an audio file
+              <strong>Drag & drop</strong> or <strong>click to select</strong> an audio/video file
             </p>
             <p className="dropzone-formats">
-              Supported: WAV, MP3, WebM, OGG, M4A, FLAC (max 100MB)
+              Supported: WAV, MP3, MP4, WebM, OGG, M4A, AAC, FLAC (max 100MB)
             </p>
           </div>
         ) : (
@@ -213,7 +213,7 @@ function AudioFileUpload({
             <path d="M12 16v-4" />
             <path d="M12 8h.01" />
           </svg>
-          <span>Audio is processed locally in your browser. No data is uploaded to any server.</span>
+          <span>Your audio is processed locally for speaker diarization. Audio is also sent to the transcription backend for speech-to-text conversion.</span>
         </div>
       </div>
     </div>

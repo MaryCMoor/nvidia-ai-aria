@@ -1,45 +1,25 @@
 // Whisper Transcription Service
 // Calls the FastAPI backend for speech-to-text (REST + WebSocket streaming)
 
-const API_BASE = import.meta.env.VITE_WHISPER_API_URL || 'http://localhost:8000'
-const WS_BASE = import.meta.env.VITE_WHISPER_WS_URL || 'ws://localhost:8000'
-
-/**
- * @typedef {Object} TranscriptionSegment
- * @property {number} start
- * @property {number} end
- * @property {string} text
- * @property {number} [confidence]
- * @property {boolean} [is_final]
- */
-
-/**
- * @typedef {Object} TranscriptionResponse
- * @property {string} text
- * @property {TranscriptionSegment[]} segments
- * @property {string} language
- * @property {number} language_probability
- * @property {number} duration
- */
-
-/**
- * @typedef {Object} StreamingTranscriptionChunk
- * @property {string} text
- * @property {boolean} is_final
- * @property {number} start
- * @property {number} end
- * @property {string} [language]
- */
+// Use relative URLs — Vite dev server proxies /health, /transcribe, /ws to the backend.
+// This avoids mixed-content (HTTPS page → HTTP API) and CORS issues.
+// In production, set VITE_WHISPER_API_URL / VITE_WHISPER_WS_URL to the backend URL.
+const API_BASE = import.meta.env.VITE_WHISPER_API_URL || ''
+const WS_BASE = import.meta.env.VITE_WHISPER_WS_URL || ''
 
 /**
  * Transcribe audio file via REST API (batch)
- * @param {Blob} audioBlob 
+ * @param {Blob} audioBlob
  * @param {Object} options
  * @returns {Promise<TranscriptionResponse>}
  */
 export async function transcribeAudio(audioBlob, options = {}) {
   const formData = new FormData()
-  formData.append('file', audioBlob, 'audio.wav')
+  const fileName = audioBlob?.type?.includes('webm') ? 'audio.webm'
+    : audioBlob?.type?.includes('mpeg') ? 'audio.mp3'
+    : audioBlob?.type?.includes('mp4') ? 'audio.mp4'
+    : 'audio.wav'
+  formData.append('file', audioBlob, fileName)
   formData.append('language', options.language || 'en')
   formData.append('task', options.task || 'transcribe')
   formData.append('vad_filter', String(options.vad_filter ?? true))
@@ -60,9 +40,6 @@ export async function transcribeAudio(audioBlob, options = {}) {
 
 /**
  * Transcribe short audio chunk via REST API
- * @param {Blob} audioBlob 
- * @param {Object} options
- * @returns {Promise<TranscriptionResponse>}
  */
 export async function transcribeChunk(audioBlob, options = {}) {
   const formData = new FormData()
@@ -86,12 +63,12 @@ export async function transcribeChunk(audioBlob, options = {}) {
 /**
  * Create WebSocket connection for real-time streaming transcription
  * @param {Object} options
- * @param {function(StreamingTranscriptionChunk): void} options.onTranscription - Callback for each transcription chunk
+ * @param {function(Object): void} options.onTranscription - Callback for each transcription chunk {text, is_final, start, end, language}
  * @param {function(string): void} [options.onError] - Error callback
  * @param {function(): void} [options.onOpen] - Connection open callback
- * @param {function(): void} [options.onClose] - Connection close callback
+ * @param {function(number, string): void} [options.onClose] - Close callback (code, reason)
  * @param {string} [options.language] - Language code
- * @returns {Object} WebSocket controller with sendAudio, sendConfig, finalize, close methods
+ * @returns {Object} WebSocket controller
  */
 export function createStreamingTranscription(options) {
   const {
@@ -99,30 +76,42 @@ export function createStreamingTranscription(options) {
     onError,
     onOpen,
     onClose,
+    onDiarization,
     language = 'en',
   } = options
 
   let ws = null
   let isConnected = false
-  let reconnectAttempts = 0
-  const maxReconnectAttempts = 3
+  let intentionallyClosed = false
 
   function connect() {
-    const wsUrl = `${WS_BASE}/ws/transcribe${language ? `?language=${language}` : ''}`
-    ws = new WebSocket(wsUrl)
+    intentionallyClosed = false
+    const langParam = language && language !== 'null' ? `?language=${language}` : ''
+    // When WS_BASE is empty, use same host as page with ws:// or wss:// to match page protocol
+    let wsUrl
+    if (WS_BASE) {
+      wsUrl = `${WS_BASE}/ws/transcribe${langParam}`
+    } else {
+      // Use page hostname with matching protocol (wss for HTTPS, ws for HTTP)
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+      wsUrl = `${proto}//${window.location.host}/ws/transcribe${langParam}`
+    }
+    console.log(`[Whisper] Connecting to WebSocket: ${wsUrl}`)
 
+    ws = new WebSocket(wsUrl)
     ws.binaryType = 'arraybuffer'
 
     ws.onopen = () => {
       isConnected = true
-      reconnectAttempts = 0
+      console.log('[Whisper] WebSocket connected')
       onOpen?.()
     }
 
     ws.onmessage = (event) => {
       try {
         const data = JSON.parse(event.data)
-        
+        console.log('[Whisper] WS message:', data.type, data.text || data.num_speakers || '')
+
         if (data.type === 'transcription') {
           onTranscription({
             text: data.text,
@@ -130,30 +119,36 @@ export function createStreamingTranscription(options) {
             start: data.start,
             end: data.end,
             language: data.language,
+            speaker: data.speaker || 'Speaker 1',
           })
+        } else if (data.type === 'diarization') {
+          // Full diarization results from the server
+          console.log('[Whisper] Diarization received:', data.segments?.length, 'turns,', data.num_speakers, 'speakers')
+          onDiarization?.(data.segments, data.num_speakers)
         } else if (data.type === 'done') {
-          // Finalization complete
-        } else if (data.error) {
-          onError?.(data.error)
+          console.log('[Whisper] Stream done')
+        } else if (data.type === 'error') {
+          console.error('[Whisper] Server error:', data.message)
+          onError?.(data.message)
         }
       } catch (e) {
-        console.error('Failed to parse WebSocket message:', e)
+        console.error('[Whisper] Failed to parse WS message:', e, event.data)
       }
     }
 
     ws.onerror = (event) => {
-      console.error('WebSocket error:', event)
+      console.error('[Whisper] WebSocket error event:', event)
       onError?.('WebSocket connection error')
     }
 
-    ws.onclose = () => {
+    ws.onclose = (event) => {
       isConnected = false
-      onClose?.()
-      
-      // Auto-reconnect logic (optional)
-      if (reconnectAttempts < maxReconnectAttempts) {
-        reconnectAttempts++
-        setTimeout(connect, 1000 * reconnectAttempts)
+      console.log(`[Whisper] WebSocket closed: code=${event.code}, reason="${event.reason}", wasClean=${event.wasClean}`)
+      onClose?.(event.code, event.reason)
+
+      // Only auto-reconnect if it wasn't an intentional close
+      if (!intentionallyClosed && event.code !== 1000) {
+        console.log('[Whisper] Unexpected close, will not auto-reconnect (set intentionallyClosed to prevent this)')
       }
     }
   }
@@ -162,15 +157,14 @@ export function createStreamingTranscription(options) {
 
   return {
     /**
-     * Send raw PCM audio data (16kHz, mono, 16-bit)
+     * Send raw PCM audio data, resampling from inputSampleRate to 16kHz
      * @param {ArrayBuffer|Float32Array|Int16Array} audioData
      * @param {number} [inputSampleRate=48000] - Sample rate of input audio
      */
     sendAudio(audioData, inputSampleRate = 48000) {
       if (!isConnected || ws?.readyState !== WebSocket.OPEN) return false
-      
-      let buffer
-      // Convert to Float32Array first
+
+      // Convert to Float32Array
       let float32Data
       if (audioData instanceof Float32Array) {
         float32Data = audioData
@@ -180,18 +174,17 @@ export function createStreamingTranscription(options) {
           float32Data[i] = audioData[i] / 32768
         }
       } else if (audioData instanceof ArrayBuffer) {
-        // Assume Int16Array
         const int16 = new Int16Array(audioData)
         float32Data = new Float32Array(int16.length)
         for (let i = 0; i < int16.length; i++) {
           float32Data[i] = int16[i] / 32768
         }
       } else {
-        console.warn('Unsupported audio data type')
+        console.warn('[Whisper] Unsupported audio data type:', typeof audioData)
         return false
       }
-      
-      // Resample from inputSampleRate to 16000 Hz if needed
+
+      // Resample from inputSampleRate to 16000 Hz
       let processedData = float32Data
       if (inputSampleRate !== 16000) {
         const ratio = 16000 / inputSampleRate
@@ -205,9 +198,9 @@ export function createStreamingTranscription(options) {
           processedData[i] = float32Data[srcIndexFloor] * (1 - frac) + float32Data[srcIndexCeil] * frac
         }
       }
-      
-      // Convert float32 [-1, 1] to int16
-      buffer = new Int16Array(processedData.length)
+
+      // Convert float32 [-1, 1] to int16 PCM
+      const buffer = new Int16Array(processedData.length)
       for (let i = 0; i < processedData.length; i++) {
         const s = Math.max(-1, Math.min(1, processedData[i]))
         buffer[i] = s < 0 ? s * 0x8000 : s * 0x7FFF
@@ -218,7 +211,6 @@ export function createStreamingTranscription(options) {
 
     /**
      * Send configuration update
-     * @param {Object} config
      */
     sendConfig(config) {
       if (!isConnected || ws?.readyState !== WebSocket.OPEN) return false
@@ -236,11 +228,12 @@ export function createStreamingTranscription(options) {
     },
 
     /**
-     * Close the connection
+     * Close the connection (intentional — no auto-reconnect)
      */
     close() {
+      intentionallyClosed = true
       if (ws) {
-        ws.close()
+        ws.close(1000, 'Client closed')
         ws = null
       }
       isConnected = false
@@ -254,7 +247,6 @@ export function createStreamingTranscription(options) {
 
 /**
  * Health check
- * @returns {Promise<{status: string, model_loaded: boolean}>}
  */
 export async function checkHealth() {
   const response = await fetch(`${API_BASE}/health`)

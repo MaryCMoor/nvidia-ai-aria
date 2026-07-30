@@ -29,7 +29,7 @@ WORKDIR /app
 COPY --from=builder /root/.local /root/.local
 
 # Copy application
-COPY main.py .
+COPY main.py summarizer.py ./
 
 # Make sure scripts in .local are usable
 ENV PATH=/root/.local/bin:$PATH

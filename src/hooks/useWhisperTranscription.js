@@ -3,39 +3,23 @@
 // Supports both batch (post-recording) and streaming (real-time) modes
 
 import { useState, useCallback, useRef, useEffect } from 'react'
-import { 
-  transcribeAudio, 
-  transcribeChunk, 
+import {
+  transcribeAudio,
+  transcribeChunk,
   createStreamingTranscription,
-  checkHealth 
+  checkHealth
 } from '../utils/whisperService'
-
-/**
- * @typedef {Object} WhisperState
- * @property {'idle' | 'loading' | 'transcribing' | 'streaming' | 'done' | 'error'} status
- * @property {string} text
- * @property {TranscriptionSegment[]} segments
- * @property {string} error
- * @property {boolean} modelLoaded
- */
-
-/**
- * @typedef {Object} StreamingCallbacks
- * @property {function(string, boolean, number, number): void} onPartialResult - Called with (text, isFinal, start, end)
- * @property {function(): void} onStreamStart
- * @property {function(): void} onStreamEnd
- */
 
 /**
  * Hook for Whisper transcription
  * @param {Object} options
  * @param {boolean} options.streaming - Enable real-time streaming transcription
- * @param {StreamingCallbacks} options.callbacks - Callbacks for streaming mode
- * @returns {WhisperState & {transcribe: Function, startStreaming: Function, stopStreaming: Function, sendAudio: Function, checkModel: Function}}
+ * @param {Object} options.callbacks - {onStreamStart, onStreamEnd, onTranscript}
+ * @returns {Object} state and actions
  */
 export function useWhisperTranscription(options = {}) {
   const { streaming = false, callbacks = {} } = options
-  
+
   const [status, setStatus] = useState('idle')
   const [text, setText] = useState('')
   const [segments, setSegments] = useState([])
@@ -44,7 +28,15 @@ export function useWhisperTranscription(options = {}) {
 
   const streamingControllerRef = useRef(null)
   const accumulatedTextRef = useRef('')
-  const segmentMapRef = useRef(new Map()) // Track segments by time range for merging
+  const transcriptSegmentsRef = useRef([]) // Whisper transcript segments
+  const partialTextRef = useRef('') // Current partial (not yet final)
+
+  // Keep callbacks in a ref so we don't recreate the controller on every render
+  const callbacksRef = useRef(callbacks)
+  callbacksRef.current = callbacks
+
+  // Diarization results ref — accessible from App.jsx after streaming stops
+  const diarizationRef = useRef(null)
 
   // Check model health on mount
   useEffect(() => {
@@ -53,11 +45,11 @@ export function useWhisperTranscription(options = {}) {
       .catch(() => setModelLoaded(false))
   }, [])
 
-  // Batch transcription (existing functionality)
+  // Batch transcription (post-recording)
   const transcribe = useCallback(async (audioBlob) => {
     if (!audioBlob) {
       setError('No audio provided')
-      return
+      return null
     }
 
     setStatus('transcribing')
@@ -80,11 +72,14 @@ export function useWhisperTranscription(options = {}) {
   // Streaming transcription
   const startStreaming = useCallback(() => {
     if (streamingControllerRef.current?.isConnected) {
-      return // Already streaming
+      console.log('[Whisper] Already streaming, skipping')
+      return
     }
 
+    // Reset state
     accumulatedTextRef.current = ''
-    segmentMapRef.current.clear()
+    partialTextRef.current = ''
+    transcriptSegmentsRef.current = []
     setStatus('streaming')
     setError(null)
     setText('')
@@ -93,49 +88,84 @@ export function useWhisperTranscription(options = {}) {
     const controller = createStreamingTranscription({
       language: 'en',
       onOpen: () => {
-        callbacks.onStreamStart?.()
+        console.log('[Whisper] Stream opened')
+        callbacksRef.current.onStreamStart?.()
       },
       onTranscription: (chunk) => {
-        const { text: chunkText, is_final, start, end } = chunk
-        
+        const { text: chunkText, is_final, start, end, speaker } = chunk
+
         if (is_final) {
-          // Final segment - add to segments list
-          const newSegment = { start, end, text: chunkText, confidence: null, is_final: true }
-          setSegments(prev => [...prev, newSegment])
+          // Final segment — add to accumulated list
+          const seg = { start, end, text: chunkText, is_final: true }
+          transcriptSegmentsRef.current = [...transcriptSegmentsRef.current, seg]
+          setSegments([...transcriptSegmentsRef.current])
+
           accumulatedTextRef.current += (accumulatedTextRef.current ? ' ' : '') + chunkText
+          partialTextRef.current = ''
           setText(accumulatedTextRef.current)
-          callbacks.onPartialResult?.(chunkText, true, start, end)
+
+          // Notify App.jsx with the final transcript (include speaker)
+          callbacksRef.current.onTranscript?.(chunkText, true, start, end, speaker || 'Speaker 1')
         } else {
-          // Partial/interim result - update last segment or show as pending
-          callbacks.onPartialResult?.(chunkText, false, start, end)
+          // Partial — update the text shown to user in real-time
+          partialTextRef.current = chunkText
+          const displayText = accumulatedTextRef.current
+            ? accumulatedTextRef.current + ' ' + chunkText
+            : chunkText
+          setText(displayText)
+
+          // Notify App.jsx with the partial transcript (include speaker)
+          callbacksRef.current.onTranscript?.(chunkText, false, start, end, speaker || 'Speaker 1')
         }
+      },
+      onDiarization: (segments, numSpeakers) => {
+        console.log('[Whisper] Diarization results:', segments?.length, 'turns,', numSpeakers, 'speakers')
+        diarizationRef.current = { segments, numSpeakers }
+        callbacksRef.current.onDiarization?.(segments, numSpeakers)
       },
       onError: (err) => {
+        console.error('[Whisper] Stream error:', err)
         setError(err)
         setStatus('error')
+        callbacksRef.current.onStreamEnd?.()
       },
-      onClose: () => {
-        callbacks.onStreamEnd?.()
-        if (status === 'streaming') {
+      onClose: (code, reason) => {
+        console.log(`[Whisper] Stream closed: code=${code} reason=${reason}`)
+        // If we had accumulated text, mark as done
+        if (accumulatedTextRef.current) {
           setStatus('done')
+        } else {
+          setStatus('idle')
         }
+        callbacksRef.current.onStreamEnd?.()
       },
     })
 
     streamingControllerRef.current = controller
-  }, [streaming, callbacks, status])
+  }, [streaming])
 
   const stopStreaming = useCallback(() => {
-    if (streamingControllerRef.current) {
-      streamingControllerRef.current.finalize()
-      streamingControllerRef.current.close()
-      streamingControllerRef.current = null
-    }
+    return new Promise((resolve) => {
+      if (streamingControllerRef.current) {
+        const controller = streamingControllerRef.current
+        controller.finalize()
+        // Give the server time to process remaining audio and emit final text/diarization, then close.
+        setTimeout(() => {
+          if (streamingControllerRef.current === controller) {
+            controller.close()
+            streamingControllerRef.current = null
+          }
+          resolve()
+        }, 3000)
+      } else {
+        resolve()
+      }
+    })
   }, [])
 
-  const sendAudio = useCallback((audioData) => {
+  const sendAudio = useCallback((audioData, sampleRate) => {
     if (streamingControllerRef.current) {
-      return streamingControllerRef.current.sendAudio(audioData)
+      return streamingControllerRef.current.sendAudio(audioData, sampleRate)
     }
     return false
   }, [])
@@ -157,14 +187,18 @@ export function useWhisperTranscription(options = {}) {
   }, [])
 
   const reset = useCallback(() => {
-    stopStreaming()
+    if (streamingControllerRef.current) {
+      streamingControllerRef.current.close()
+      streamingControllerRef.current = null
+    }
     setStatus('idle')
     setText('')
     setSegments([])
     setError(null)
     accumulatedTextRef.current = ''
-    segmentMapRef.current.clear()
-  }, [stopStreaming])
+    partialTextRef.current = ''
+    transcriptSegmentsRef.current = []
+  }, [])
 
   return {
     // State
@@ -173,7 +207,7 @@ export function useWhisperTranscription(options = {}) {
     segments,
     error,
     modelLoaded,
-    
+
     // Actions
     transcribe,
     startStreaming,
@@ -181,6 +215,9 @@ export function useWhisperTranscription(options = {}) {
     sendAudio,
     checkModel,
     reset,
+
+    // Refs
+    diarizationRef,
   }
 }
 
