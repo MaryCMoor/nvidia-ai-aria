@@ -22,6 +22,7 @@ import SpeakerMappingModal from './components/SpeakerMappingModal'
 import MeetingHistory from './components/MeetingHistory'
 import MeetingDetail from './components/MeetingDetail'
 import { meetingStore, generateTranscriptFromSegments } from './storage/MeetingStore'
+import { generateSummary } from './utils/summaryService'
 import { mapTranscriptToSegments, transcriptionResultToSegments, toSpeakerId } from './transcriptPipeline'
 import './App.css'
 
@@ -74,6 +75,7 @@ function App() {
   const [isMuted, setIsMuted] = useState(false)
   const [showCalibration, setShowCalibration] = useState(false) // Collapsed by default
   const [backendConnected, setBackendConnected] = useState(false)
+  const [finalizingMeeting, setFinalizingMeeting] = useState(null)
 
   // Meeting History State
   const [selectedMeeting, setSelectedMeeting] = useState(null)
@@ -382,109 +384,152 @@ function App() {
     }, [speakers, calibration, audioEngine, micPermissionGranted, autoDetectMode, whisper])
 
   const handleStopRecording = useCallback(async () => {
-    const finalSegments = audioEngine.stopRecording()
-    const audioBlob = await audioEngine.stopAudioRecording()
+    setFinalizingMeeting({
+      title: 'Finalizing meeting',
+      detail: 'Stopping recording and preparing audio...',
+      step: 'stop',
+    })
 
-    // Stop the microphone to actually stop recording
-    audioEngine.stopMicrophone?.()
+    try {
+      const finalSegments = audioEngine.stopRecording()
+      const audioBlob = await audioEngine.stopAudioRecording()
 
-    // Finalize streaming before building the meeting transcript.
-    if (whisper.stopStreaming) {
-      await whisper.stopStreaming()
-    }
+      // Stop the microphone to actually stop recording
+      audioEngine.stopMicrophone?.()
 
-    let audioUrl = null
-    if (audioBlob) {
-      audioUrl = audioEngine.createAudioUrl()
-      setPlaybackAudioUrl(audioUrl)
-    }
+      setFinalizingMeeting({
+        title: 'Generating transcript',
+        detail: 'Converting captured voice into text...',
+        step: 'transcript',
+      })
 
-    let transcriptSegments = whisperTranscriptRef.current
-    let segmentsForMeeting = mapTranscriptToSegments(finalSegments, transcriptSegments, recordingStartTimeRef.current)
+      // Finalize streaming before building the meeting transcript.
+      if (whisper.stopStreaming) {
+        await whisper.stopStreaming()
+      }
 
-    // Always run batch transcription before saving. Streaming is useful for live display,
-    // but the saved MeetingDetail summary must be based on the complete captured transcript.
-    if (audioBlob && whisper.transcribe) {
-      try {
-        const result = await whisper.transcribe(audioBlob)
-        const batchSegments = result?.segments || []
-        if (batchSegments.length > 0) {
-          if (segmentsForMeeting.length > 0) {
-            segmentsForMeeting = mapTranscriptToSegments(segmentsForMeeting, batchSegments, recordingStartTimeRef.current)
-            const matchedText = segmentsForMeeting.some(segment => segment.text && segment.text.trim())
-            if (!matchedText) {
+      let audioUrl = null
+      if (audioBlob) {
+        audioUrl = audioEngine.createAudioUrl()
+        setPlaybackAudioUrl(audioUrl)
+      }
+
+      let transcriptSegments = whisperTranscriptRef.current
+      let segmentsForMeeting = mapTranscriptToSegments(finalSegments, transcriptSegments, recordingStartTimeRef.current)
+
+      // Always run batch transcription before saving. Streaming is useful for live display,
+      // but the saved MeetingDetail summary must be based on the complete captured transcript.
+      if (audioBlob && whisper.transcribe) {
+        try {
+          const result = await whisper.transcribe(audioBlob)
+          const batchSegments = result?.segments || []
+          if (batchSegments.length > 0) {
+            if (segmentsForMeeting.length > 0) {
+              segmentsForMeeting = mapTranscriptToSegments(segmentsForMeeting, batchSegments, recordingStartTimeRef.current)
+              const matchedText = segmentsForMeeting.some(segment => segment.text && segment.text.trim())
+              if (!matchedText) {
+                segmentsForMeeting = transcriptionResultToSegments(batchSegments)
+              }
+            } else {
               segmentsForMeeting = transcriptionResultToSegments(batchSegments)
             }
-          } else {
-            segmentsForMeeting = transcriptionResultToSegments(batchSegments)
           }
+        } catch (err) {
+          console.error('Batch transcription failed:', err)
+          setError(`Transcription failed: ${err.message}`)
         }
-      } catch (err) {
-        console.error('Batch transcription failed:', err)
-        setError(`Transcription failed: ${err.message}`)
       }
-    }
 
-    setSegments(segmentsForMeeting)
-    setPlaybackSegments(segmentsForMeeting)
+      setSegments(segmentsForMeeting)
+      setPlaybackSegments(segmentsForMeeting)
 
-    // Save meeting only after the transcript is available, so MeetingDetail can auto-generate the AI summary.
-    if (segmentsForMeeting.length > 0 || audioBlob) {
-      const meetingSpeakers = speakers.map(s => ({ id: s.id, name: s.name, role: s.role, color: s.color, enrollments: s.enrollments }))
-      const transcript = generateTranscriptFromSegments(segmentsForMeeting, meetingSpeakers)
-      const recordingStart = recordingStartTimeRef.current || 0
-      const shouldNormalizeSegments = segmentsForMeeting.some(seg => (seg.startTime || 0) >= recordingStart && recordingStart > 0)
-      const normalizedSegments = segmentsForMeeting.map(seg => {
-        const startOffset = shouldNormalizeSegments ? Math.max(0, (seg.startTime || 0) - recordingStart) : (seg.startTime || 0)
-        const endOffset = shouldNormalizeSegments ? Math.max(startOffset, (seg.endTime || 0) - recordingStart) : (seg.endTime || 0)
-        return {
-          ...seg,
-          startTime: startOffset,
-          endTime: endOffset,
-          startTimestamp: Date.now() + startOffset,
-          endTimestamp: Date.now() + endOffset,
+      // Save meeting only after the transcript is available, so MeetingDetail can show it.
+      if (segmentsForMeeting.length > 0 || audioBlob) {
+        const meetingSpeakers = speakers.map(s => ({ id: s.id, name: s.name, role: s.role, color: s.color, enrollments: s.enrollments }))
+        const recordingStart = recordingStartTimeRef.current || 0
+        const shouldNormalizeSegments = segmentsForMeeting.some(seg => (seg.startTime || 0) >= recordingStart && recordingStart > 0)
+        const normalizedSegments = segmentsForMeeting.map(seg => {
+          const startOffset = shouldNormalizeSegments ? Math.max(0, (seg.startTime || 0) - recordingStart) : (seg.startTime || 0)
+          const endOffset = shouldNormalizeSegments ? Math.max(startOffset, (seg.endTime || 0) - recordingStart) : (seg.endTime || 0)
+          return {
+            ...seg,
+            startTime: startOffset,
+            endTime: endOffset,
+            startTimestamp: Date.now() + startOffset,
+            endTimestamp: Date.now() + endOffset,
+          }
+        })
+        const normalizedTranscript = generateTranscriptFromSegments(normalizedSegments, meetingSpeakers)
+        const duration = normalizedSegments.length > 0
+          ? normalizedSegments[normalizedSegments.length - 1].endTime - normalizedSegments[0].startTime
+          : 0
+
+        if (!normalizedTranscript.trim()) {
+          setFinalizingMeeting(null)
+          setError('Transcript was empty. Please check that the backend is connected and the microphone captured speech, then try again.')
+          return
         }
-      })
-      const normalizedTranscript = generateTranscriptFromSegments(normalizedSegments, meetingSpeakers)
-      const duration = normalizedSegments.length > 0
-        ? normalizedSegments[normalizedSegments.length - 1].endTime - normalizedSegments[0].startTime
-        : 0
 
-      if (!normalizedTranscript.trim()) {
-        setError('Transcript was empty. Please check that the backend is connected and the microphone captured speech, then try again.')
-        return
+        setFinalizingMeeting({
+          title: 'Generating AI summary',
+          detail: 'Extracting BLUF, decisions, action items, and speaker insights...',
+          step: 'summary',
+        })
+
+        let summary = ''
+        try {
+          const summaryResult = await generateSummary(normalizedTranscript, {
+            meetingName: `Meeting ${new Date().toLocaleString()}`,
+            durationMs: duration,
+            numSpeakers: meetingSpeakers.length,
+          })
+          summary = JSON.stringify(summaryResult)
+        } catch (err) {
+          console.error('Pre-generation summary failed:', err)
+          // MeetingDetail can still retry; do not block showing transcript.
+          summary = ''
+        }
+
+        const savedMeeting = meetingStore.saveMeeting({
+          name: `Meeting ${new Date().toLocaleString()}`,
+          createdAt: Date.now(),
+          duration,
+          segments: normalizedSegments,
+          speakers: meetingSpeakers,
+          audioBlob,
+          audioUrl,
+          transcript: normalizedTranscript,
+          summary,
+          notes: '',
+          tags: [],
+          shareOfVoice: audioEngine.getShareOfVoice(),
+          calibration,
+          autoDetectMode,
+        })
+
+        setSegments(normalizedSegments)
+        setPlaybackSegments(normalizedSegments)
+        console.log('Meeting saved with transcript:', savedMeeting.id, 'transcript chars:', normalizedTranscript.length)
+
+        setFinalizingMeeting({
+          title: 'Meeting ready',
+          detail: summary ? 'Transcript and AI summary are ready.' : 'Transcript is ready. Summary can be retried on the detail page.',
+          step: 'ready',
+        })
+        await new Promise(resolve => setTimeout(resolve, 500))
+        setSelectedMeeting(savedMeeting)
       }
 
-      const savedMeeting = meetingStore.saveMeeting({
-        name: `Meeting ${new Date().toLocaleString()}`,
-        createdAt: Date.now(),
-        duration,
-        segments: normalizedSegments,
-        speakers: meetingSpeakers,
-        audioBlob,
-        audioUrl,
-        transcript: normalizedTranscript,
-        summary: '',
-        notes: '',
-        tags: [],
-        shareOfVoice: audioEngine.getShareOfVoice(),
-        calibration,
-        autoDetectMode,
-      })
-
-      setSegments(normalizedSegments)
-      setPlaybackSegments(normalizedSegments)
-      console.log('Meeting saved with transcript:', savedMeeting.id, 'transcript chars:', normalizedTranscript.length)
-      setSelectedMeeting(savedMeeting)
-    }
-
-    // If auto-detect mode was used, get detected speakers and show mapping modal
-    if (autoDetectMode) {
-      const autoSpeakers = audioEngine.getAutoSpeakers?.() || []
-      if (autoSpeakers.length > 0) {
-        setPendingAutoSpeakers(autoSpeakers)
-        setShowSpeakerMapping(true)
+      // If auto-detect mode was used, get detected speakers and show mapping modal
+      if (autoDetectMode) {
+        const autoSpeakers = audioEngine.getAutoSpeakers?.() || []
+        if (autoSpeakers.length > 0) {
+          setPendingAutoSpeakers(autoSpeakers)
+          setShowSpeakerMapping(true)
+        }
       }
+    } finally {
+      setFinalizingMeeting(null)
     }
   }, [audioEngine, autoDetectMode, speakers, calibration, whisper])
 
@@ -742,6 +787,33 @@ function App() {
       )}
       {error && (
         <ErrorOverlay message={error} onClose={handleCloseError} theme={theme} />
+      )}
+
+
+      {finalizingMeeting && (
+        <div
+          className="meeting-finalizing-overlay"
+          role="status"
+          aria-live="polite"
+          aria-label={finalizingMeeting.title}
+        >
+          <div className="meeting-finalizing-card">
+            <svg className="spin" width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+              <circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
+              <path d="M12 2a10 10 0 0 1 10 10" strokeOpacity="1" strokeLinecap="round" />
+            </svg>
+            <h2>{finalizingMeeting.title}</h2>
+            <p>{finalizingMeeting.detail}</p>
+            <div className="meeting-finalizing-steps" aria-hidden="true">
+              {['stop', 'transcript', 'summary', 'ready'].map((step) => (
+                <span
+                  key={step}
+                  className={`meeting-finalizing-step ${finalizingMeeting.step === step ? 'active' : ''}`}
+                />
+              ))}
+            </div>
+          </div>
+        </div>
       )}
 
       {showMicPermission && !micPermissionGranted && (

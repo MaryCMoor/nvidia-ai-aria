@@ -2633,3 +2633,65 @@ body {
   0%, 100% { opacity: 1; }
   50% { opacity: 0; }
 }
+
+
+.meeting-finalizing-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(15, 23, 42, 0.72);
+  backdrop-filter: blur(8px);
+  padding: 24px;
+}
+
+.meeting-finalizing-card {
+  width: min(420px, 100%);
+  padding: 32px;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-lg);
+  color: var(--text);
+  text-align: center;
+}
+
+.meeting-finalizing-card .spin {
+  color: var(--primary);
+  margin-bottom: 16px;
+}
+
+.meeting-finalizing-card h2 {
+  margin: 0 0 8px;
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+
+.meeting-finalizing-card p {
+  margin: 0;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+
+.meeting-finalizing-steps {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 20px;
+}
+
+.meeting-finalizing-step {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--border-strong);
+  transition: all var(--transition);
+}
+
+.meeting-finalizing-step.active {
+  width: 28px;
+  border-radius: 999px;
+  background: var(--primary);
+}
