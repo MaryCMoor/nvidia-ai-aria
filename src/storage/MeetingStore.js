@@ -259,7 +259,20 @@ export const generateTranscriptFromSegments = (segments, speakers) => {
     speakerMap[s.id] = s.name
   })
   
-  return segments.map(seg => {
+  // Filter out silence/empty segments
+  const filteredSegments = segments.filter(seg => {
+    const text = seg.text || ''
+    // Filter out segments with no text, just silence markers, or very low audio level
+    if (!text.trim()) return false
+    if (text.trim() === '[No transcript]') return false
+    if (text.trim() === '[Silence]') return false
+    if (text.trim().toLowerCase() === 'silence') return false
+    // Filter segments with very low audio level (silence)
+    if (seg.audioLevel !== undefined && seg.audioLevel < -50) return false
+    return true
+  })
+  
+  return filteredSegments.map(seg => {
     const speakerName = speakerMap[seg.speakerId] || seg.speaker || 'Unknown'
     const startTime = formatTimestamp(seg.startTime)
     const text = seg.text || '[No transcript]'

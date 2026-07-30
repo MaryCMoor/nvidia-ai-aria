@@ -3,7 +3,9 @@ import {
   FileTextIcon, MessageSquareIcon, PenIcon, SparklesIcon,
   CopyIcon, EditIcon, SaveIcon, XIcon, SendIcon,
   DownloadIcon, TrashIcon, MicIcon, PlayIcon, PauseIcon,
-  VolumeIcon, VolumeXIcon, ChevronLeftIcon
+  VolumeIcon, VolumeXIcon, ChevronLeftIcon,
+  CheckCircleIcon, ChevronRightIcon, FlagIcon, UserIcon, CalendarIcon,
+  PlusIcon, CheckIcon
 } from '../components/Icons'
 import { meetingStore } from '../storage/MeetingStore'
 import { generateTranscriptFromSegments } from '../storage/MeetingStore'
@@ -137,8 +139,9 @@ function MeetingDetail({ theme, meeting, onClose, audioEngine }) {
 
 ## Key Discussion Points
 ${segments.slice(0, 5).map((seg, i) => {
-  const text = seg.text || '[No transcript available]'
-  return `${i + 1}. **${seg.speaker}:** ${text.substring(0, 150)}${text.length > 150 ? '...' : ''}`
+  const speaker = seg.speaker || 'Unknown'
+  const text = seg.text || ''
+  return `${i + 1}. **${speaker}:** ${text.substring(0, 200)}${text.length > 200 ? '...' : ''}`
 }).join('\n')}
 
 ## Action Items
@@ -151,7 +154,7 @@ ${segments.slice(0, 5).map((seg, i) => {
 - Speakers identified: ${speakerNames.length}
 - Share of voice: ${Object.entries(meeting.shareOfVoice || {}).map(([k, v]) => `${k}: ${v.toFixed(1)}%`).join(', ')}
       `.trim()
-
+      
       setSummary(generatedSummary)
       meetingStore.updateMeetingSummary(meeting.id, generatedSummary)
     } catch (err) {
@@ -168,18 +171,15 @@ ${segments.slice(0, 5).map((seg, i) => {
     setSendingChat(true)
 
     // Add user message
-    const userMsg = { role: 'user', content: userMessage }
+    const userMsg = { role: 'user', content: userMessage, timestamp: Date.now() }
     setChatMessages(prev => [...prev, userMsg])
     meetingStore.addChatMessage(meeting.id, userMsg)
 
     try {
-      // Simulate AI response - in real app, call an LLM API with meeting context
-      const context = `
-Meeting: ${meeting.name}
-Transcript: ${transcript.substring(0, 3000)}
-Summary: ${summary || 'Not generated yet'}
-Notes: ${notes || 'No notes yet'}
-      `
+      // In a real app, this would call an LLM API with meeting context
+      // For now, generate a contextual response based on meeting data
+      const segments = meeting.segments || []
+      const fullTranscript = transcript || segments.map(s => `${s.speaker}: ${s.text}`).join('\n')
       
       // Simple keyword-based responses for demo
       let response = ''
@@ -201,12 +201,12 @@ Notes: ${notes || 'No notes yet'}
         response = `I understand you're asking about "${userMessage}". For detailed answers, I'd need access to an LLM API with the full meeting context. Currently, I can help with: summaries, action items, speaker info, duration, and topics discussed.`
       }
 
-      const assistantMsg = { role: 'assistant', content: response }
+      const assistantMsg = { role: 'assistant', content: response, timestamp: Date.now() }
       setChatMessages(prev => [...prev, assistantMsg])
       meetingStore.addChatMessage(meeting.id, assistantMsg)
     } catch (err) {
       console.error('Chat error:', err)
-      const errorMsg = { role: 'assistant', content: 'Sorry, I encountered an error. Please try again.' }
+      const errorMsg = { role: 'assistant', content: 'Sorry, I encountered an error. Please try again.', timestamp: Date.now() }
       setChatMessages(prev => [...prev, errorMsg])
       meetingStore.addChatMessage(meeting.id, errorMsg)
     } finally {
@@ -241,6 +241,7 @@ Notes: ${notes || 'No notes yet'}
     { id: 'summary', label: 'AI Summary', icon: SparklesIcon },
     { id: 'chat', label: 'AI Chat', icon: MessageSquareIcon },
     { id: 'notes', label: 'My Notes', icon: PenIcon }
+    // Action Items tab temporarily disabled
   ]
 
   const colors = {
@@ -285,23 +286,41 @@ Notes: ${notes || 'No notes yet'}
               onBlur={handleSaveName}
               autoFocus
               style={{
-                fontSize: '1.25rem', fontWeight: 600, color: colors.text,
-                background: 'transparent', border: `1px solid ${colors.primary}`,
-                borderRadius: '6px', padding: '4px 12px', outline: 'none', minWidth: '200px'
+                padding: '8px 12px', borderRadius: '8px',
+                border: `1px solid ${colors.primary}`, background: colors.bg,
+                color: colors.text, fontSize: '1.125rem', fontWeight: 600,
+                outline: 'none', minWidth: '200px'
               }}
             />
           ) : (
-            <h1 id="meeting-detail-title" style={{
-              margin: 0, fontSize: '1.25rem', fontWeight: 600, color: colors.text,
-              cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px'
-            }} onDoubleClick={() => setEditingName(true)}>
+            <h1 
+              id="meeting-detail-title"
+              onDoubleClick={() => setEditingName(true)}
+              style={{ margin: 0, fontSize: '1.125rem', fontWeight: 600, color: colors.text, cursor: 'pointer' }}
+            >
               {meetingName}
-              <EditIcon size={16} style={{ color: colors.textMuted, opacity: 0.5 }} />
             </h1>
           )}
+          
+          <span style={{
+            padding: '4px 10px', borderRadius: '20px', fontSize: '0.7rem',
+            fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em',
+            background: meeting.autoDetectMode ? 'rgba(59, 130, 246, 0.15)' : 'rgba(16, 185, 129, 0.15)',
+            color: meeting.autoDetectMode ? colors.primary : colors.success
+          }}>
+            {meeting.autoDetectMode ? 'AUTO-DETECT' : 'MANUAL'}
+          </span>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <button
+            className="btn secondary"
+            onClick={handleCopyTranscript}
+            aria-label="Copy transcript"
+            style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
+          >
+            <CopyIcon size={16} /> Copy
+          </button>
           <button
             className="btn secondary"
             onClick={handleExport}
@@ -387,11 +406,15 @@ Notes: ${notes || 'No notes yet'}
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <button className="icon-btn" onClick={handleMuteToggle} aria-label={audioMuted ? 'Unmute' : 'Mute'} style={{ color: colors.textSecondary }}>
-                {audioMuted ? <VolumeXIcon size={18} /> : <VolumeIcon size={18} />}
+                {audioMuted ? <VolumeXIcon size={20} /> : <VolumeIcon size={20} />}
               </button>
               <input
-                type="range" min="0" max="1" step="0.1" value={audioMuted ? 0 : audioVolume}
-                onChange={handleVolumeChange} disabled={audioMuted}
+                type="range"
+                min="0"
+                max="1"
+                step="0.1"
+                value={audioVolume}
+                onChange={handleVolumeChange}
                 style={{ width: '80px', accentColor: colors.primary }}
                 aria-label="Volume"
               />
@@ -403,64 +426,51 @@ Notes: ${notes || 'No notes yet'}
         {activeTab === 'transcript' && (
           <div style={{ flex: 1, padding: '24px', overflow: 'auto' }}>
             <div style={{ maxWidth: '900px', margin: '0 auto' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-                <h2 style={{ margin: 0, color: colors.text }}>Full Transcript</h2>
-                <div style={{ display: 'flex', gap: '8px' }}>
+              {editingTranscript ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                  <textarea
+                    value={editTranscriptText}
+                    onChange={(e) => setEditTranscriptText(e.target.value)}
+                    style={{
+                      width: '100%', minHeight: '500px', padding: '16px',
+                      border: `1px solid ${colors.primary}`, borderRadius: '8px',
+                      background: colors.bg, color: colors.text, fontSize: '0.9375rem',
+                      fontFamily: 'Inter, sans-serif', lineHeight: 1.7,
+                      outline: 'none', resize: 'vertical'
+                    }}
+                  />
+                  <div style={{ display: 'flex', gap: '12px', justifyContent: 'flex-end' }}>
+                    <button className="btn secondary" onClick={() => setEditingTranscript(false)}>Cancel</button>
+                    <button className="btn primary" onClick={() => {
+                      setTranscript(editTranscriptText)
+                      meetingStore.updateMeetingTranscript(meeting.id, editTranscriptText)
+                      setEditingTranscript(false)
+                    }}>Save Changes</button>
+                  </div>
+                </div>
+              ) : (
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
+                  <h2 style={{ margin: 0, color: colors.text }}>Transcript</h2>
                   <button
                     className="btn secondary"
-                    onClick={handleCopyTranscript}
-                    aria-label="Copy transcript"
+                    onClick={() => { setEditTranscriptText(transcript); setEditingTranscript(true); }}
                     style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
                   >
-                    <CopyIcon size={16} /> Copy
-                  </button>
-                  <button
-                    className={editingTranscript ? 'btn primary' : 'btn secondary'}
-                    onClick={() => {
-                      if (editingTranscript) {
-                        setTranscript(editTranscriptText)
-                        meetingStore.updateMeetingTranscript(meeting.id, editTranscriptText)
-                        setEditingTranscript(false)
-                      } else {
-                        setEditTranscriptText(transcript)
-                        setEditingTranscript(true)
-                      }
-                    }}
-                    style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
-                  >
-                    {editingTranscript ? <SaveIcon size={16} /> : <EditIcon size={16} />}
-                    {editingTranscript ? 'Save' : 'Edit'}
+                    <EditIcon size={16} /> Edit
                   </button>
                 </div>
-              </div>
-
-              {editingTranscript ? (
-                <textarea
-                  value={editTranscriptText}
-                  onChange={(e) => setEditTranscriptText(e.target.value)}
-                  style={{
-                    width: '100%', minHeight: '500px', padding: '16px',
-                    border: `1px solid ${colors.primary}`, borderRadius: '8px',
-                    background: colors.bg, color: colors.text, fontSize: '0.875rem',
-                    fontFamily: 'JetBrains Mono, monospace', lineHeight: 1.6,
-                    outline: 'none', resize: 'vertical'
-                  }}
-                />
-              ) : (
+              )}
+              {!editingTranscript && (
                 <div style={{
                   background: colors.surface, border: `1px solid ${colors.border}`,
-                  borderRadius: '8px', padding: '24px',
-                  fontFamily: 'JetBrains Mono, monospace', fontSize: '0.875rem',
-                  lineHeight: 1.7, color: colors.text, whiteSpace: 'pre-wrap',
-                  wordBreak: 'break-word'
+                  borderRadius: '8px', minHeight: '500px', padding: '24px',
+                  color: colors.text, lineHeight: 1.7, whiteSpace: 'pre-wrap',
+                  fontFamily: 'Inter, sans-serif', fontSize: '0.9375rem'
                 }}>
                   {transcript || (
-                    <div style={{ textAlign: 'center', color: colors.textMuted, padding: '48px' }}>
-                      <FileTextIcon size={48} style={{ marginBottom: '16px', opacity: 0.5 }} />
-                      <p>No transcript available for this meeting.</p>
-                      <p style={{ fontSize: '0.875rem', marginTop: '8px' }}>
-                        Record a meeting or upload an audio file to generate a transcript.
-                      </p>
+                    <div style={{ color: colors.textMuted, textAlign: 'center', paddingTop: '100px' }}>
+                      <FileTextIcon size={48} style={{ opacity: 0.5, marginBottom: '16px' }} />
+                      <p>No transcript available. Generate one from the meeting segments.</p>
                     </div>
                   )}
                 </div>
@@ -474,26 +484,22 @@ Notes: ${notes || 'No notes yet'}
           <div style={{ flex: 1, padding: '24px', overflow: 'auto' }}>
             <div style={{ maxWidth: '900px', margin: '0 auto' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-                <h2 style={{ margin: 0, color: colors.text }}>AI Meeting Summary</h2>
+                <h2 style={{ margin: 0, color: colors.text }}>AI Summary</h2>
                 <button
-                  className="btn primary"
+                  className={generatingSummary ? 'btn primary' : 'btn secondary'}
                   onClick={handleGenerateSummary}
                   disabled={generatingSummary || !transcript.trim()}
                   style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
                 >
                   {generatingSummary ? (
-                    <>
-                      <svg className="spin" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                        <circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
-                        <path d="M12 2a10 10 0 0 1 10 10" strokeOpacity="1" strokeLinecap="round" />
-                      </svg>
-                      Generating...
-                    </>
+                    <svg className="spin" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                      <circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
+                      <path d="M12 2a10 10 0 0 1 10 10" strokeOpacity="1" strokeLinecap="round" />
+                    </svg>
                   ) : (
-                    <>
-                      <SparklesIcon size={16} /> Generate Summary
-                    </>
+                    <SparklesIcon size={16} />
                   )}
+                  {generatingSummary ? 'Generating...' : summary ? 'Regenerate' : 'Generate Summary'}
                 </button>
               </div>
 

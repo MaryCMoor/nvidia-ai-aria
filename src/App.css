@@ -1,68 +1,98 @@
 /* Global Styles & CSS Variables */
 :root {
-  /* Light theme (default) */
+  /* Light theme (default) - Professional Corporate SaaS Palette */
   --bg: #f8fafc;
   --surface: #ffffff;
   --surface-hover: #f1f5f9;
+  --surface-elevated: #ffffff;
   --border: #e2e8f0;
+  --border-strong: #cbd5e1;
   --primary: #3b82f6;
   --primary-hover: #2563eb;
+  --primary-light: #dbeafe;
   --secondary: #64748b;
-  --accent: #06b6d4;
-  --success: #10b981;
-  --warning: #f59e0b;
-  --danger: #ef4444;
+  --secondary-hover: #475569;
+  --accent: #0d9488;
+  --accent-hover: #0f766e;
+  --accent-light: #ccfbf1;
+  --success: #059669;
+  --success-light: #d1fae5;
+  --warning: #d97706;
+  --warning-light: #fef3c7;
+  --danger: #dc2626;
+  --danger-light: #fee2e2;
   --text: #0f172a;
   --text-secondary: #475569;
   --text-muted: #94a3b8;
-  --shadow: 0 1px 3px rgba(15, 23, 42, 0.1);
-  --shadow-lg: 0 10px 25px rgba(15, 23, 42, 0.15);
+  --shadow: 0 1px 3px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.06);
+  --shadow-md: 0 4px 6px rgba(15, 23, 42, 0.07), 0 2px 4px rgba(15, 23, 42, 0.06);
+  --shadow-lg: 0 10px 15px rgba(15, 23, 42, 0.1), 0 4px 6px rgba(15, 23, 42, 0.05);
+  --shadow-xl: 0 20px 25px rgba(15, 23, 42, 0.15), 0 10px 10px rgba(15, 23, 42, 0.04);
   --radius: 8px;
+  --radius-sm: 6px;
   --radius-lg: 12px;
-  --transition: 150ms ease;
-  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-mono: 'JetBrains Mono', monospace;
+  --radius-xl: 16px;
+  --transition: 150ms cubic-bezier(0.4, 0, 0.2, 1);
+  --transition-fast: 100ms cubic-bezier(0.4, 0, 0.2, 1);
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', 'SF Mono', monospace;
   
-  /* Speaker colors - light */
+  /* Header height */
+  --header-height: 64px;
+  --sidebar-width: 280px;
+  
+  /* Speaker colors - light (muted, professional) */
   --speaker-0: #4f46e5;
-  --speaker-1: #06b6d4;
-  --speaker-2: #10b981;
-  --speaker-3: #f59e0b;
-  --speaker-4: #ef4444;
-  --speaker-5: #ec4899;
-  --speaker-6: #8b5cf6;
-  --speaker-7: #14b8a6;
+  --speaker-1: #0d9488;
+  --speaker-2: #059669;
+  --speaker-3: #d97706;
+  --speaker-4: #dc2626;
+  --speaker-5: #c026d3;
+  --speaker-6: #7c3aed;
+  --speaker-7: #0891b2;
   --silence: #94a3b8;
   --unknown: #64748b;
 }
 
 [data-theme="dark"] {
+  /* Dark theme - Professional, not harsh */
   --bg: #0f172a;
   --surface: #1e293b;
   --surface-hover: #334155;
+  --surface-elevated: #1e293b;
   --border: #334155;
+  --border-strong: #475569;
   --primary: #60a5fa;
   --primary-hover: #3b82f6;
+  --primary-light: #1e3a5f;
   --secondary: #94a3b8;
-  --accent: #22d3ee;
+  --secondary-hover: #cbd5e1;
+  --accent: #14b8a6;
+  --accent-hover: #2dd4bf;
+  --accent-light: #134e4a;
   --success: #34d399;
+  --success-light: #064e3b;
   --warning: #fbbf24;
+  --warning-light: #422006;
   --danger: #f87171;
+  --danger-light: #450a0a;
   --text: #f1f5f9;
   --text-secondary: #cbd5e1;
   --text-muted: #64748b;
-  --shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
-  --shadow-lg: 0 10px 25px rgba(0, 0, 0, 0.4);
+  --shadow: 0 1px 3px rgba(0, 0, 0, 0.3), 0 1px 2px rgba(0, 0, 0, 0.2);
+  --shadow-md: 0 4px 6px rgba(0, 0, 0, 0.3), 0 2px 4px rgba(0, 0, 0, 0.2);
+  --shadow-lg: 0 10px 15px rgba(0, 0, 0, 0.4), 0 4px 6px rgba(0, 0, 0, 0.3);
+  --shadow-xl: 0 20px 25px rgba(0, 0, 0, 0.5), 0 10px 10px rgba(0, 0, 0, 0.4);
   
-  /* Speaker colors - dark */
+  /* Speaker colors - dark (muted, professional) */
   --speaker-0: #818cf8;
-  --speaker-1: #22d3ee;
-  --speaker-2: #34d399;
-  --speaker-3: #fbbf24;
-  --speaker-4: #f87171;
-  --speaker-5: #f472b6;
-  --speaker-6: #a78bfa;
-  --speaker-7: #2dd4bf;
+  --speaker-1: #2dd4bf;
+  --speaker-2: #6ee7b7;
+  --speaker-3: #fde047;
+  --speaker-4: #fca5a5;
+  --speaker-5: #f0abfc;
+  --speaker-6: #c4b5fd;
+  --speaker-7: #22d3ee;
   --silence: #475569;
   --unknown: #64748b;
 }
@@ -207,7 +237,8 @@ body {
   50% { opacity: 0.4; }
 }
 
-.stat-item {
+/* Header - Connection Badge */
+.connection-badge {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -216,21 +247,95 @@ body {
   border: 1px solid var(--border);
   border-radius: 999px;
   font-size: 0.75rem;
+  font-weight: 500;
   color: var(--text-secondary);
 }
 
-.stat-value {
-  font-weight: 600;
-  color: var(--text);
-  font-family: var(--font-mono);
+.connection-badge.connected {
+  background: var(--success-light);
+  border-color: var(--success);
+  color: var(--success);
 }
 
-/* Header Action Buttons */
+.connection-badge.disconnected {
+  background: var(--danger-light);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.connection-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* Info Popover */
+.info-popover {
+  position: relative;
+}
+
+.info-btn {
+  width: 40px;
+  height: 40px;
+  border: none;
+  background: var(--surface-hover);
+  border-radius: var(--radius);
+  color: var(--text-secondary);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all var(--transition);
+  border: 1px solid var(--border);
+}
+
+.info-btn:hover {
+  background: var(--border);
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.info-btn[aria-expanded="true"] {
+  background: var(--primary-light);
+  color: var(--primary);
+  border-color: var(--primary);
+}
+
+.info-popover-content {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  padding: 20px;
+  z-index: 200;
+  animation: modalIn 200ms ease-out;
+  min-width: 320px;
+  max-width: 560px;
+}
+
+.info-popover-content h3 {
+  margin: 0 0 16px;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--text);
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+/* Header buttons */
 .header-start-btn,
 .header-stop-btn,
-.header-play-btn {
-  min-width: 140px;
+.header-play-btn,
+.header-export-btn {
+  min-width: 120px;
   justify-content: center;
+  gap: 8px;
+  font-weight: 500;
+  font-size: 0.8125rem;
 }
 
 .header-start-btn {
@@ -258,13 +363,15 @@ body {
   background: #dc2626;
 }
 
-.header-play-btn {
+.header-play-btn,
+.header-export-btn {
   background: var(--surface-hover);
   color: var(--text);
   border: 1px solid var(--border);
 }
 
-.header-play-btn:hover:not(:disabled) {
+.header-play-btn:hover:not(:disabled),
+.header-export-btn:hover:not(:disabled) {
   background: var(--border);
 }
 

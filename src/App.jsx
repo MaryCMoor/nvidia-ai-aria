@@ -4,6 +4,7 @@ import { useAudioEngine } from './hooks/useAudioEngine'
 import { useWhisperTranscription } from './hooks/useWhisperTranscription'
 import { VoiceSignature } from './audio/AudioProcessor'
 import { VISUAL_CONSTANTS, UI_CONSTANTS } from './constants'
+import { checkHealth } from './utils/whisperService'
 import Sidebar from './components/Sidebar'
 import Header from './components/Header'
 import VisualizerCanvas from './components/VisualizerCanvas'
@@ -71,6 +72,7 @@ function App() {
   const [pendingAutoSpeakers, setPendingAutoSpeakers] = useState([])
   const [isMuted, setIsMuted] = useState(false)
   const [showCalibration, setShowCalibration] = useState(false) // Collapsed by default
+  const [backendConnected, setBackendConnected] = useState(false)
 
   // Meeting History State
   const [selectedMeeting, setSelectedMeeting] = useState(null)
@@ -148,13 +150,29 @@ function App() {
         setRecordingState(state)
       },
       onAudioData: (audioData) => {
-        // Send audio to Whisper streaming
+        // Send audio to Whisper streaming (audio is at 48kHz from audio engine)
         if (whisper.sendAudio) {
-          whisper.sendAudio(audioData)
+          whisper.sendAudio(audioData, 48000)
         }
       },
     })
   }, [audioEngine, whisper])
+
+  // Check backend health periodically
+  useEffect(() => {
+    let interval
+    const checkBackend = async () => {
+      try {
+        const { model_loaded } = await checkHealth()
+        setBackendConnected(model_loaded)
+      } catch (e) {
+        setBackendConnected(false)
+      }
+    }
+    checkBackend()
+    interval = setInterval(checkBackend, 30000) // Check every 30 seconds
+    return () => clearInterval(interval)
+  }, [])
 
   // Check microphone permission on mount
   useEffect(() => {
@@ -733,20 +751,22 @@ function App() {
         autoDetectMode={autoDetectMode}
       />
 
-      <Header 
-        theme={theme} 
-        onThemeToggle={handleThemeToggle}
-        recordingState={recordingState}
-        speakerCount={speakers.length}
-        enrolledCount={speakers.filter(s => s.enrollments.length > 0).length}
-        onSidebarToggle={() => setSidebarOpen(!sidebarOpen)}
-        sidebarOpen={sidebarOpen}
-        autoDetectMode={autoDetectMode}
-        onStartRecording={handleStartRecording}
-        onStopRecording={handleStopRecording}
-        hasRecording={hasRecording}
-        onOpenPlayback={handleOpenPlayback}
-      />
+      <Header
+              theme={theme}
+              onThemeToggle={handleThemeToggle}
+              recordingState={recordingState}
+              speakerCount={speakers.length}
+              enrolledCount={speakers.filter(s => s.enrollments.length > 0).length}
+              onSidebarToggle={() => setSidebarOpen(!sidebarOpen)}
+              sidebarOpen={sidebarOpen}
+              autoDetectMode={autoDetectMode}
+              onStartRecording={handleStartRecording}
+              onStopRecording={handleStopRecording}
+              hasRecording={hasRecording}
+              onOpenPlayback={handleOpenPlayback}
+              onExportLogs={handleExport}
+              backendConnected={backendConnected}
+            />
       
       <div className="main-layout">
         <Sidebar

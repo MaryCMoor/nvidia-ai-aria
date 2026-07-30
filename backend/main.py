@@ -1,6 +1,6 @@
 """
-FastAPI + faster-whisper backend for voice-analyzer
-Provides speech-to-text transcription endpoint with WebSocket streaming
+FastAPI + WhisperX backend for voice-analyzer
+Provides speech-to-text transcription endpoint with WebSocket streaming and speaker diarization
 """
 
 import os
@@ -24,8 +24,11 @@ from pydantic import BaseModel
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# Global model instance
+# Global model instances
 whisper_model = None
+align_model = None
+align_metadata = None
+diarize_model = None
 
 # Audio buffer for streaming
 CHUNK_DURATION = 2.0  # seconds per chunk
@@ -39,6 +42,7 @@ class TranscriptionSegment(BaseModel):
     text: str
     confidence: Optional[float] = None
     is_final: bool = True
+    speaker: Optional[str] = "Unknown"
 
 class TranscriptionResponse(BaseModel):
     text: str
@@ -57,10 +61,10 @@ class StreamingTranscriptionChunk(BaseModel):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Load model on startup"""
-    global whisper_model
+    """Load models on startup"""
+    global whisper_model, align_model, align_metadata, diarize_model
     try:
-        from faster_whisper import WhisperModel
+        import whisperx
         
         # Model options: tiny, base, small, medium, large-v3
         # For CPU: use 'int8' compute_type for speed
@@ -70,10 +74,21 @@ async def lifespan(app: FastAPI):
         compute_type = os.getenv("WHISPER_COMPUTE_TYPE", "int8")
         
         logger.info(f"Loading Whisper model: {model_size} on {device} with {compute_type}")
-        whisper_model = WhisperModel(model_size, device=device, compute_type=compute_type)
+        whisper_model = whisperx.load_model(model_size, device, compute_type=compute_type)
         logger.info("Whisper model loaded successfully")
+        
+        # Load alignment model (for word-level timestamps)
+        logger.info("Loading alignment model...")
+        align_model, align_metadata = whisperx.load_align_model(language_code="en", device=device)
+        logger.info("Alignment model loaded successfully")
+        
+        # Load diarization model
+        logger.info("Loading diarization model...")
+        diarize_model = whisperx.DiarizationPipeline(device=device)
+        logger.info("Diarization model loaded successfully")
+        
     except Exception as e:
-        logger.error(f"Failed to load Whisper model: {e}")
+        logger.error(f"Failed to load WhisperX models: {e}")
         raise
     
     yield
@@ -114,16 +129,18 @@ async def transcribe_audio(
     task: str = Form("transcribe"),  # "transcribe" or "translate"
     vad_filter: bool = Form(True),
     word_timestamps: bool = Form(False),
+    diarize: bool = Form(True),  # Enable speaker diarization
 ):
     """
-    Transcribe audio file to text with timestamps.
+    Transcribe audio file to text with timestamps and speaker diarization.
     
     Args:
         file: Audio file (wav, mp3, m4a, webm, etc.)
         language: Language code (e.g., 'en', 'es', 'fr') or None for auto-detect
         task: 'transcribe' (same language) or 'translate' (to English)
         vad_filter: Enable voice activity detection to filter silence
-        word_timestamps: Return word-level timestamps
+        word_timestamps: Return word-level timestamps (requires alignment)
+        diarize: Enable speaker diarization
     
     Returns:
         TranscriptionResponse with full text, segments, language info, and duration
@@ -144,37 +161,51 @@ async def transcribe_audio(
     try:
         logger.info(f"Transcribing: {file.filename} ({len(content)} bytes)")
         
+        # Load audio
+        import whisperx
+        audio = whisperx.load_audio(tmp_path)
+        
         # Run transcription
-        segments, info = whisper_model.transcribe(
-            tmp_path,
+        result = whisper_model.transcribe(
+            audio,
             language=language,
             task=task,
             vad_filter=vad_filter,
             word_timestamps=word_timestamps,
-            beam_size=5,
         )
+        
+        # Align for word-level timestamps
+        if word_timestamps and align_model is not None:
+            result = whisperx.align(result["segments"], align_model, align_metadata, audio, device=os.getenv("WHISPER_DEVICE", "cpu"))
+        
+        # Diarize for speaker labels
+        if diarize and diarize_model is not None:
+            diarize_segments = diarize_model(audio)
+            result = whisperx.assign_word_speakers(diarize_segments, result)
         
         # Convert segments to response format
         segment_list = []
         full_text_parts = []
         
-        for seg in segments:
+        for seg in result["segments"]:
+            speaker = seg.get("speaker", "Unknown")
             segment_list.append(TranscriptionSegment(
-                start=seg.start,
-                end=seg.end,
-                text=seg.text.strip(),
-                confidence=getattr(seg, 'avg_logprob', None),
+                start=seg["start"],
+                end=seg["end"],
+                text=seg["text"].strip(),
+                confidence=seg.get("avg_logprob"),
+                speaker=speaker,
             ))
-            full_text_parts.append(seg.text.strip())
+            full_text_parts.append(seg["text"].strip())
         
         full_text = " ".join(full_text_parts)
         
         return TranscriptionResponse(
             text=full_text,
             segments=segment_list,
-            language=info.language,
-            language_probability=info.language_probability,
-            duration=info.duration,
+            language=result.get("language", "en"),
+            language_probability=1.0,
+            duration=result.get("duration", 0),
         )
     
     except Exception as e:

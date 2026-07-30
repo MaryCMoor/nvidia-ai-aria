@@ -239,6 +239,10 @@ export function useAudioEngine() {
     isRecordingRef.current = false
     const segments = diarizationRef.current?.getSegments() || []
     onStateChangeRef.current?.('stopped')
+    // Immediately transition to idle after a brief moment to ensure UI updates
+    setTimeout(() => {
+      onStateChangeRef.current?.('idle')
+    }, 100)
     return segments
   }, [])
 
